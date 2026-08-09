@@ -4,6 +4,28 @@
 #
 # usage: publish-public.nu [config-repo]   (default: git top-level)
 
+def nix-escape [s: string] {
+  $s | str replace --all '\' '\\' | str replace --all '"' '\"'
+}
+
+# nixpkgs used for mocking function secrets. LEAKS_NIXPKGS wins; otherwise the
+# config repo's own flake input `nixpkgs` is injected (the same nixpkgs its
+# consumers evaluate against), so pushes still work when the hook runs outside
+# the flake apps (no LEAKS_NIXPKGS in the git-hook environment).
+def resolve-nixpkgs [repo: string] {
+  if ($env.LEAKS_NIXPKGS? != null) {
+    return $env.LEAKS_NIXPKGS
+  }
+  let p = nix-escape ($repo | path expand)
+  let expr = 'builtins.toString (builtins.getFlake "path:' + $p + '").inputs.nixpkgs'
+  try {
+    return (nix eval --impure --raw --expr $expr | str trim)
+  } catch {
+    print -e $"publish-public: warning: could not resolve the flake's nixpkgs input at ($repo); function secrets will abort"
+    return ""
+  }
+}
+
 def main [repo?: string] {
   let script_dir = ($env.CURRENT_FILE | path dirname)
   let repo = if ($repo == null) { (git rev-parse --show-toplevel | str trim) } else { ($repo | path expand) }
@@ -21,6 +43,8 @@ def main [repo?: string] {
   if ($public_url == "") {
     error make { msg: "publish-public: set mockify.public-url (git config) or MOCKIFY_PUBLIC_URL" }
   }
+
+  $env.LEAKS_NIXPKGS = (resolve-nixpkgs $repo)
 
   let work = (^mktemp -d | str trim)
 

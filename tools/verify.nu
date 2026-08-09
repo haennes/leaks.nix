@@ -20,8 +20,11 @@ def main [real: string, mock: string] {
     error make { msg: $"verify: not a directory: ($mock)" }
   }
 
+  let nixpkgs = ($env.LEAKS_NIXPKGS? | default "")
+  let nixpkgs_arg = if $nixpkgs == "" { "" } else { $'nixpkgs = "(nix-escape $nixpkgs)";' }
+
   let res = (
-    nix eval --impure --json --expr $'import "(nix-escape ($script_dir | path join "verify.nix"))" { src = "(nix-escape $real)"; mock = "(nix-escape $mock)"; }'
+    nix eval --impure --json --expr $'import "(nix-escape ($script_dir | path join "verify.nix"))" { src = "(nix-escape $real)"; mock = "(nix-escape $mock)"; ($nixpkgs_arg) }'
     | from json
   )
 

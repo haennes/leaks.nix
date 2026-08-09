@@ -31,10 +31,17 @@ Recursive, applied to every file — zero real bytes copied:
 | Input              | Mock |
 | ------------------ | ---- |
 | `.nix` (pure data) | `import`, then map leaves recursively: string → `"mock"`, int → `0`, float → `0.0`, bool → `false`, null → `null`, path → `"/tmp"`. Attrset keys and list lengths are preserved; the result is re-serialized to Nix source by a self-contained serializer (no nixpkgs). |
+| `.nix` (function)  | functions stay functions: same named arguments (defaults keep their presence as `? null`) plus `...`, with the body being the mocked result of applying the real function with guessed inputs (`lib` → `nixpkgs.lib`, `pkgs` → nixpkgs packages; args with defaults skipped when applying). Requires a nixpkgs checkout (`nixpkgs=` / `LEAKS_NIXPKGS`, wired automatically through the flake apps and checks). Unknown *required* arguments abort loudly. |
 | `.age`             | a pre-encrypted agenix blob of the text `"mock"`, encrypted to a dedicated throwaway mock SSH keypair (`mock-ssh-key` / `mock-ssh-key.pub`). Anyone can `agenix -d -i tools/mock-ssh-key` and confirm it decrypts to `"mock"`. |
 | any other file     | `"mock\n"` placeholder with the same name |
 
-- `.nix` secrets must be pure data; functions or missing imports abort loudly.
+- Secrets `.nix` files must be pure data or functions with attrset destructuring
+  (`{ lib, pkgs, ... }:`). Function files are re-emitted **as functions** with
+  the same named arguments (defaults keep their presence as `? null`) and `...`,
+  so call sites keep working; the body is the result of applying the real
+  function with guessed inputs (`lib` → nixpkgs.lib, `pkgs` → nixpkgs packages,
+  defaults honored) and then mocking it. Unknown required arguments or missing
+  imports abort loudly (documented limitation).
 - `builtins.readDir` recursion guarantees identical relative paths and directory
   structure. Git plumbing (`.git`) is excluded from both trees.
 
@@ -45,6 +52,11 @@ Recursive, applied to every file — zero real bytes copied:
 - `mockify` — pure build of the mock tree from `tests/fixture`, asserts the
   leaf mocks (`"mock"`, `0`, `0.0`, `false`, `null`, list shape) and that every
   `.age` mock is byte-identical to `tools/mock.age`.
+- `inject-nixpkgs` — asserts the push-hook's nixpkgs injection: the config
+  repo's flake `nixpkgs` input (as pinned in `tests/fixture-config`'s
+  lockfile, rev + narHash) is what the hook resolves and injects, and that
+  mocking with it keeps function secrets as functions with mocked bodies.
+  Runs the same assertions as the manual `nix eval --impure` variant.
 - `publish` — builds a private config repo with a `secrets/` submodule and a
   bare public remote, runs `publish-tree.nu`, then asserts the public clone has
   no `.gitmodules`, no submodule, and no real secret bytes.
@@ -69,6 +81,18 @@ Push as usual. The pre-push hook regenerates the mock tree and force-pushes the
 ```sh
 nix run github:haennes/leaks.nix#publish-public
 ```
+
+### Function mocking needs nixpkgs — auto-injected
+
+Mocking function secrets (`{ lib, pkgs, ... }:`) needs a nixpkgs checkout.
+Priority:
+
+1. `LEAKS_NIXPKGS` env var, if set (the flake apps set it to a pinned nixpkgs
+   automatically).
+2. Otherwise the hook resolves the *config repo's own* flake `nixpkgs` input
+   via `builtins.getFlake` and injects it — so the mock is built against the
+   same nixpkgs the secrets actually use. This is what happens when the hook
+   runs from a plain git push (no `LEAKS_NIXPKGS` in the environment).
 
 Hook modes:
 

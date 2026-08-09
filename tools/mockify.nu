@@ -20,8 +20,11 @@ def main [src: string, out: string] {
     error make { msg: $"mockify: missing ($mock_age)" }
   }
 
+  let nixpkgs = ($env.LEAKS_NIXPKGS? | default "")
+  let nixpkgs_arg = if $nixpkgs == "" { "" } else { $'nixpkgs = "(nix-escape $nixpkgs)";' }
+
   let map = (
-    nix eval --impure --json --expr $'import "(nix-escape ($script_dir | path join "mockify.nix"))" { src = "(nix-escape $src)"; }'
+    nix eval --impure --json --expr $'import "(nix-escape ($script_dir | path join "mockify.nix"))" { src = "(nix-escape $src)"; ($nixpkgs_arg) }'
     | from json
   )
 

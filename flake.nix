@@ -13,9 +13,10 @@
       lib = nixpkgs.lib;
 
       tools = ./tools;
-      mockify = import ./tools/mockify.nix;
-      verify = import ./tools/verify.nix;
+      mockify = args: import ./tools/mockify.nix ({ nixpkgs = nixpkgs; system = system; } // args);
+      verify = args: import ./tools/verify.nix ({ nixpkgs = nixpkgs; system = system; } // args);
       fixture = ./tests/fixture;
+      fixtureConfig = ./tests/fixture-config;
 
       # The mock tree materialized in the store, built purely from mockify.nix.
       mockTree = pkgs.runCommand "mock-secrets" { } (
@@ -39,6 +40,7 @@
       mkApp = name: {
         type = "app";
         program = "${pkgs.writeShellScript "leaks-${name}" ''
+          export LEAKS_NIXPKGS="${pkgs.path}"
           exec ${pkgs.nushell}/bin/nu "${tools}/${name}.nu" "$@"
         ''}";
       };
@@ -72,10 +74,51 @@
           grep -q 'nada = null' ${mockTree}/wifi.nix
           grep -q '\[ "mock" "mock" \]' ${mockTree}/subdir/list.nix
 
+          # function secret: still a function with the same signature,
+          # body = mocked result of applying it with guessed lib/pkgs args
+          grep -q '{ lib, pkgs, ... }:' ${mockTree}/tokens.nix
+          grep -q 'binary = "mock"' ${mockTree}/tokens.nix
+          grep -q 'token = "mock"' ${mockTree}/tokens.nix
+          grep -q 'count = 0' ${mockTree}/tokens.nix
+          grep -q 'ratio = 0.0' ${mockTree}/tokens.nix
+          grep -q 'flag = false' ${mockTree}/tokens.nix
+          grep -q 'nada = null' ${mockTree}/tokens.nix
+          grep -q '\[ "mock" "mock" \]' ${mockTree}/tokens.nix
+          ! grep -q 'hunter2' ${mockTree}/tokens.nix
+          ! grep -q 'hello' ${mockTree}/tokens.nix
+
           # every .age mock is the committed agenix blob
           cmp ${mockTree}/service.age ${tools}/mock.age
 
           echo "check-mockify: ok"
+          touch $out
+        '';
+
+        # --- nixpkgs injection ------------------------------------------
+        # The push-hook (publish-public.nu) resolves the config repo's flake
+        # `nixpkgs` input via getFlake when LEAKS_NIXPKGS is unset. getFlake
+        # on an arbitrary path is impure, so this check runs the same test
+        # purely: the fixture-config lockfile pins the exact nixpkgs the hook
+        # would resolve, and we assert it matches the input the test mocks
+        # with — then run the full injection assertions.
+        inject-nixpkgs = let
+          fixtureLock = builtins.fromJSON (builtins.readFile "${fixtureConfig}/flake.lock");
+          locked = fixtureLock.nodes.nixpkgs.locked;
+          injected = import ./tests/inject-nixpkgs.nix { nixpkgs = nixpkgs; system = system; };
+        in pkgs.runCommand "check-inject-nixpkgs" { } ''
+          set -euxo pipefail
+
+          # the hook's getFlake resolution must land on the same nixpkgs
+          # that the pure test mocks with (rev + narHash identity)
+          test "${locked.rev}" = "${nixpkgs.rev}"
+          test "${locked.narHash}" = "${nixpkgs.narHash}"
+
+          ${lib.optionalString (!injected.ok) ''
+            echo "inject-nixpkgs verify failed: ${builtins.toJSON injected.tokens}" >&2
+            exit 1
+          ''}
+
+          echo "check-inject-nixpkgs: ok (injected ${injected.injected})"
           touch $out
         '';
 
@@ -113,9 +156,14 @@
             # private config repo with the secrets submodule
             mkdir config
             cat > config/flake.nix <<'FIXEOF'
-            { outputs = { self }:
-                let wifi = import ./secrets/wifi.nix;
-                in { lib = { mockPassword = wifi.password; }; }; }
+            { outputs = { self, nixpkgs }:
+                let
+                  system = builtins.currentSystem;
+                  lib = nixpkgs.lib;
+                  pkgs = nixpkgs.legacyPackages.${system};
+                  wifi = import ./secrets/wifi.nix;
+                  tokens = (import ./secrets/tokens.nix) { inherit lib pkgs; };
+                in { lib = { mockPassword = wifi.password; token = tokens.token; }; }; }
             FIXEOF
             git -C config init -q
             git -C config branch -M main
@@ -137,6 +185,11 @@
             test ! -d "$work/clone/secrets/.git"
             grep -q 'password = "mock"' "$work/clone/secrets/wifi.nix"
             test "$(cat "$work/clone/secrets/wifi.nix" | grep -c 'hunter2')" -eq 0
+            # function secret stays a function in the public repo
+            grep -q '{ lib, pkgs, ... }:' "$work/clone/secrets/tokens.nix"
+            grep -q 'token = "mock"' "$work/clone/secrets/tokens.nix"
+            test "$(cat "$work/clone/secrets/tokens.nix" | grep -c 'hunter2')" -eq 0
+            test "$(cat "$work/clone/secrets/tokens.nix" | grep -c 'hello')" -eq 0
 
             echo "check-publish: ok"
             touch $out
