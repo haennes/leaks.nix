@@ -23,10 +23,14 @@ def main [src: string, out: string] {
   let nixpkgs = ($env.LEAKS_NIXPKGS? | default "")
   let nixpkgs_arg = if $nixpkgs == "" { "" } else { $'nixpkgs = "(nix-escape $nixpkgs)";' }
 
-  let map = (
+  let nix_result = (
     nix eval --impure --json --expr $'import "(nix-escape ($script_dir | path join "mockify.nix"))" { src = "(nix-escape $src)"; ($nixpkgs_arg) }'
-    | from json
+    | complete
   )
+  if $nix_result.exit_code != 0 {
+    error make { msg: $"mockify: nix eval failed (exit ($nix_result.exit_code)):\n($nix_result.stderr)" }
+  }
+  let map = ($nix_result.stdout | from json)
 
   rm -rf $out
   mkdir $out

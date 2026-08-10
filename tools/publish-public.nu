@@ -50,8 +50,14 @@ def main [repo?: string] {
 
   try {
     print "publish-public: mocking secrets..."
-    nu ($script_dir | path join "mockify.nu") ($repo | path join "secrets") ($work | path join "mock-secrets")
-    nu ($script_dir | path join "publish-tree.nu") ($work | path join "mock-secrets") $repo $public_url $public_branch
+    let mock = (nu ($script_dir | path join "mockify.nu") ($repo | path join "secrets") ($work | path join "mock-secrets") | complete)
+    if $mock.exit_code != 0 {
+      error make { msg: $"publish-public: mockify failed (exit ($mock.exit_code)):\n($mock.stderr)" }
+    }
+    let pub = (nu ($script_dir | path join "publish-tree.nu") ($work | path join "mock-secrets") $repo $public_url $public_branch | complete)
+    if $pub.exit_code != 0 {
+      error make { msg: $"publish-public: publish failed (exit ($pub.exit_code)):\n($pub.stderr)" }
+    }
   } catch { |e|
     rm -rf $work
     error make { msg: $"publish-public: failed: ($e.msg)" }
