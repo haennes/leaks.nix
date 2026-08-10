@@ -31,17 +31,21 @@ Recursive, applied to every file — zero real bytes copied:
 | Input              | Mock |
 | ------------------ | ---- |
 | `.nix` (pure data) | `import`, then map leaves recursively: string → `"mock"`, int → `0`, float → `0.0`, bool → `false`, null → `null`, path → `"/tmp"`. Attrset keys and list lengths are preserved; the result is re-serialized to Nix source by a self-contained serializer (no nixpkgs). |
-| `.nix` (function)  | functions stay functions: same named arguments (defaults keep their presence as `? null`) plus `...`, with the body being the mocked result of applying the real function with guessed inputs (`lib` → `nixpkgs.lib`, `pkgs` → nixpkgs packages; args with defaults skipped when applying). Requires a nixpkgs checkout (`nixpkgs=` / `LEAKS_NIXPKGS`, wired automatically through the flake apps and checks). Unknown *required* arguments abort loudly. |
+| `.nix` (function)  | functions stay functions: same named arguments (defaults keep their presence as `? null`) plus `...`, with the body being the mocked result of applying the real function with guessed inputs (`lib` → `nixpkgs.lib`, `pkgs` → nixpkgs packages, `config` → a mock config built from every `config.age.secrets.<name>.path` mention in the tree, with those secrets' `path = /tmp`; args with defaults skipped when applying). Requires a nixpkgs checkout (`nixpkgs=` / `LEAKS_NIXPKGS`, wired automatically through the flake apps and checks) when the function needs `lib`/`pkgs` — config-only functions need none. Unknown *required* arguments abort loudly. |
 | `.age`             | a pre-encrypted agenix blob of the text `"mock"`, encrypted to a dedicated throwaway mock SSH keypair (`mock-ssh-key` / `mock-ssh-key.pub`). Anyone can `agenix -d -i tools/mock-ssh-key` and confirm it decrypts to `"mock"`. |
 | any other file     | `"mock\n"` placeholder with the same name |
 
 - Secrets `.nix` files must be pure data or functions with attrset destructuring
-  (`{ lib, pkgs, ... }:`). Function files are re-emitted **as functions** with
-  the same named arguments (defaults keep their presence as `? null`) and `...`,
-  so call sites keep working; the body is the result of applying the real
-  function with guessed inputs (`lib` → nixpkgs.lib, `pkgs` → nixpkgs packages,
-  defaults honored) and then mocking it. Unknown required arguments or missing
-  imports abort loudly (documented limitation).
+  (`{ lib, pkgs, ... }:` / `{ config, ... }:`). Function files are re-emitted
+  **as functions** with the same named arguments (defaults keep their presence
+  as `? null`) and `...`, so call sites keep working; the body is the result of
+  applying the real function with guessed inputs (`lib` → nixpkgs.lib, `pkgs` →
+  nixpkgs packages, `config` → mock config with every
+  `config.age.secrets.<name>.path` mention set to `/tmp`, defaults honored) and
+  then mocking it. Positional `config: ...` functions are detected from the file
+  text and handled the same way (applied with the mock config, re-emitted as
+  `config: ...`). Unknown required arguments or missing imports abort loudly
+  (documented limitation).
 - `builtins.readDir` recursion guarantees identical relative paths and directory
   structure. Git plumbing (`.git`) is excluded from both trees.
 
@@ -88,8 +92,9 @@ nix run github:haennes/leaks.nix#publish-public
 
 ### Function mocking needs nixpkgs — auto-injected
 
-Mocking function secrets (`{ lib, pkgs, ... }:`) needs a nixpkgs checkout.
-Priority:
+Mocking function secrets that use `lib`/`pkgs` (`{ lib, pkgs, ... }:`) needs a
+nixpkgs checkout. Functions that only use `config` (e.g. reading
+`config.age.secrets.<name>.path`) are guessed without nixpkgs. Priority:
 
 1. `LEAKS_NIXPKGS` env var, if set (the flake apps set it to a pinned nixpkgs
    automatically).

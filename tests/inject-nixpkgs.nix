@@ -27,6 +27,8 @@ let
   out = mockify { src = ./fixture; };
   tokens = out."tokens.nix";
   wifi = out."wifi.nix";
+  machine = out."machine.nix";
+  posconfig = out."posconfig.nix";
 
   contains = needle: hay: builtins.replaceStrings [ needle ] [ "" ] hay != hay;
 in
@@ -46,6 +48,12 @@ in
     !(contains "hello" tokens) &&
     # pure-data files still mock
     contains "password = \"mock\"" wifi &&
-    !(contains "hunter2" wifi);
+    !(contains "hunter2" wifi) &&
+    # config-guessing: `{ config, ... }` and positional `config:` functions
+    # read secret paths from the mock config extracted from the files
+    contains "{ config, ... }:" machine &&
+    contains "keyPath = \"/tmp\"" machine &&
+    contains "dbPath = \"/tmp\"" machine &&
+    contains "config: \"/tmp\"" posconfig;
   tokens = tokens;
 }

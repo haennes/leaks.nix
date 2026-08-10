@@ -87,6 +87,15 @@
           ! grep -q 'hunter2' ${mockTree}/tokens.nix
           ! grep -q 'hello' ${mockTree}/tokens.nix
 
+          # config-guessing: `{ config, ... }` functions read secret paths
+          # from a mock config built from `config.age.secrets.<name>.path`
+          grep -q '{ config, ... }:' ${mockTree}/machine.nix
+          grep -q 'keyPath = "/tmp"' ${mockTree}/machine.nix
+          grep -q 'dbPath = "/tmp"' ${mockTree}/machine.nix
+          grep -q 'machine = "mock"' ${mockTree}/machine.nix
+          # positional `config: ...` functions are applied + re-emitted
+          grep -q 'config: "/tmp"' ${mockTree}/posconfig.nix
+
           # every .age mock is the committed agenix blob
           cmp ${mockTree}/service.age ${tools}/mock.age
 
@@ -178,6 +187,8 @@
             machine.succeed("grep -q 'password = \"mock\"' /tmp/work/clone/secrets/wifi.nix")
             machine.succeed("grep -q '{ lib, pkgs, ... }:' /tmp/work/clone/secrets/tokens.nix")
             machine.succeed("grep -q 'token = \"mock\"' /tmp/work/clone/secrets/tokens.nix")
+            machine.succeed("grep -q 'keyPath = \"/tmp\"' /tmp/work/clone/secrets/machine.nix")
+            machine.succeed("grep -q 'config: \"/tmp\"' /tmp/work/clone/secrets/posconfig.nix")
             machine.succeed("test \"$(grep -c 'hunter2' /tmp/work/clone/secrets/tokens.nix)\" -eq 0")
             machine.succeed("test \"$(grep -c 'hunter2' /tmp/work/clone/secrets/wifi.nix)\" -eq 0")
           '';

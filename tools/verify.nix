@@ -5,7 +5,8 @@
 #   - every function .nix file keeps its signature (named args + default-presence)
 #
 # Function .nix files are applied with the same guessed named inputs as
-# mockify (lib -> nixpkgs.lib, pkgs -> nixpkgs packages) before result-shape
+# mockify (lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> mock config
+# built from every `config.age.secrets.<name>.path` mention) before result-shape
 # comparison, so real and mock are compared both as callable functions and at
 # the value a consumer sees.
 #
@@ -24,23 +25,58 @@
 
 let
   inherit (builtins)
-    readDir attrNames isAttrs isList isString isInt isFloat isBool isFunction length
+    readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction length
     concatMap filter sort lessThan toJSON abort substring functionArgs listToAttrs map;
 
   hasNixpkgs = nixpkgs != null && nixpkgs != "";
   pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
   nixpkgsLib = if hasNixpkgs then pkgsSet.lib else null;
 
-  applyFn = f:
-    let args = functionArgs f;
-        required = filter (n: !args.${n}) (attrNames args);
-        guess = n:
-          if n == "lib" then nixpkgsLib
-          else if n == "pkgs" then pkgsSet
-          else abort "verify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages)";
+  # no builtins.unique on this Lix: dedup by tracking seen values
+  unique = xs: let n = builtins.length xs; in
+    builtins.concatMap (i:
+      let x = builtins.elemAt xs i;
+          seen = builtins.genList (j: builtins.elemAt xs j) i;
+      in if builtins.elem x seen then [ ] else [ x ])
+    (builtins.genList (i: i) n);
+
+  # -- config guessing (mirrors mockify.nix) ---------------------------------
+  # Same extraction and mock config as mockify, so both apply functions with
+  # the identical guessed `config`.
+
+  secretNamesIn = text:
+    let
+      unquoted = builtins.split "config\\.age\\.secrets\\.([a-zA-Z0-9_-]+)\\.path" text;
+      quoted = builtins.split "config\\.age\\.secrets\\.\"([^\"]+)\"\\.path" text;
+    in concatMap (p: if isList p then [ (builtins.elemAt p 0) ] else []) (unquoted ++ quoted);
+
+  isPosConfig = text:
+    let
+      lines = builtins.split "\n" text;
+      code = filter (l:
+        builtins.isString l &&
+        builtins.match "^[[:space:]]*$" l == null &&
+        builtins.match "^[[:space:]]*#.*" l == null
+      ) lines;
+    in code != [ ] && builtins.match "^[[:space:]]*config:.*" (builtins.elemAt code 0) != null;
+
+  applyFn = posConfig: f:
+    if posConfig then f mockConfig
+    else let
+      args = functionArgs f;
+      required = filter (n: !args.${n}) (attrNames args);
+      guess = n:
+        if n == "lib" then
+          (if hasNixpkgs then nixpkgsLib
+           else abort "verify: secrets function requires 'lib'; pass nixpkgs=... (or set LEAKS_NIXPKGS)")
+        else if n == "pkgs" then
+          (if hasNixpkgs then pkgsSet
+           else abort "verify: secrets function requires 'pkgs'; pass nixpkgs=... (or set LEAKS_NIXPKGS)")
+        else if n == "config" then mockConfig
+        else abort "verify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> { age.secrets.<name>.path = /tmp; })";
     in f (listToAttrs (map (n: { name = n; value = guess n; }) required));
 
-  apply = v: if isFunction v then applyFn v else v;
+  apply = posConfig: v: if isFunction v then applyFn posConfig v else v;
 
   shapeOf = v:
     if isAttrs v then { kind = "attrs"; keys = map (n: [ n (shapeOf v.${n}) ]) (attrNames v); }
@@ -48,6 +84,7 @@ let
     else if isFunction v then
       { kind = "function"; args = map (n: { name = n; defaulted = (functionArgs v).${n}; }) (attrNames (functionArgs v)); }
     else if isString v then { kind = "string"; }
+    else if isPath v then { kind = "string"; }
     else if isInt v then { kind = "int"; }
     else if isFloat v then { kind = "float"; }
     else if isBool v then { kind = "bool"; }
@@ -77,14 +114,22 @@ let
 
   nixFiles = filter (p: isExt ".nix" p) realPaths;
 
+  mockConfig = {
+    age.secrets = listToAttrs (map (n: { name = n; value = { path = /tmp; }; })
+      (unique (concatMap (p: secretNamesIn (builtins.readFile (builtins.toPath "${toString real}/${p}"))) nixFiles)));
+  };
+
   checkShape = p:
-    let r = import (builtins.toPath "${toString real}/${p}");
-        m = import (builtins.toPath "${toString mocks}/${p}");
-        sigErr =
-          if !isFunction r && !isFunction m then [ ]
-          else if shapeOf r == shapeOf m then [ ]
-          else [ "signature mismatch: ${p}" ];
-        shapeErr = if shapeOf (apply r) == shapeOf (apply m) then [ ] else [ "shape mismatch: ${p}" ];
+    let
+      r = import (builtins.toPath "${toString real}/${p}");
+      m = import (builtins.toPath "${toString mocks}/${p}");
+      rPos = isPosConfig (builtins.readFile (builtins.toPath "${toString real}/${p}"));
+      mPos = isPosConfig (builtins.readFile (builtins.toPath "${toString mocks}/${p}"));
+      sigErr =
+        if !isFunction r && !isFunction m then [ ]
+        else if shapeOf r == shapeOf m then [ ]
+        else [ "signature mismatch: ${p}" ];
+      shapeErr = if shapeOf (apply rPos r) == shapeOf (apply mPos m) then [ ] else [ "shape mismatch: ${p}" ];
     in sigErr ++ shapeErr;
 
   shapeErrors = concatMap checkShape nixFiles;
