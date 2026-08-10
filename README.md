@@ -47,7 +47,7 @@ Recursive, applied to every file — zero real bytes copied:
 
 ## Verification
 
-`nix flake check` runs three real checks:
+`nix flake check` runs four real checks:
 
 - `mockify` — pure build of the mock tree from `tests/fixture`, asserts the
   leaf mocks (`"mock"`, `0`, `0.0`, `false`, `null`, list shape) and that every
@@ -60,6 +60,10 @@ Recursive, applied to every file — zero real bytes copied:
 - `publish` — builds a private config repo with a `secrets/` submodule and a
   bare public remote, runs `publish-tree.nu`, then asserts the public clone has
   no `.gitmodules`, no submodule, and no real secret bytes.
+- `hook` (VM test) — installs the pre-push hook into a config repo, pushes to a
+  public remote, and asserts the end-to-end publish works. Runs in a NixOS VM
+  because the hook chain spawns `nix eval` (nested `nix` is impossible in a
+  sandboxed builder).
 - `agenix-decrypt` — a NixOS VM test that runs the real `agenix` inside the VM
   (nested `nix` is impossible in a sandboxed builder) and decrypts the mock
   `.age` blob to `"mock"`.
