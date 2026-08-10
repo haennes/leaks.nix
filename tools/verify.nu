@@ -9,7 +9,7 @@ def nix-escape [s: string] {
 }
 
 def main [real: string, mock: string] {
-  let script_dir = ($env.CURRENT_FILE | path dirname)
+  let script_dir = ($env.CURRENT_FILE | path expand | path dirname)
   let real = ($real | path expand)
   let mock = ($mock | path expand)
 

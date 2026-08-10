@@ -9,7 +9,7 @@ def nix-escape [s: string] {
 }
 
 def main [src: string, out: string] {
-  let script_dir = ($env.CURRENT_FILE | path dirname)
+  let script_dir = ($env.CURRENT_FILE | path expand | path dirname)
   let src = ($src | path expand)
 
   if (($src | path type) != "dir") {

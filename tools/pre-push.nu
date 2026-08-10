@@ -8,7 +8,10 @@
 #   git config mockify.publish      always|public|off       (default: always)
 
 def main [remote_name?: string, remote_url?: string] {
-  let script_dir = ($env.CURRENT_FILE | path dirname)
+  # resolve the real location: git invokes this hook through a symlink in
+  # .git/hooks/, so $env.CURRENT_FILE points there — publish-public.nu lives
+  # next to the real file, it is NOT copied into .git/hooks.
+  let script_dir = ($env.CURRENT_FILE | path expand | path dirname)
   let repo_root = (git rev-parse --show-toplevel | str trim)
 
   let mode = (try { ^git config --get mockify.publish | str trim } catch { "" })

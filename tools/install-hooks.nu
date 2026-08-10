@@ -4,7 +4,7 @@
 # usage: install-hooks.nu [config-repo]   (default: git top-level)
 
 def main [repo?: string] {
-  let script_dir = ($env.CURRENT_FILE | path dirname)
+  let script_dir = ($env.CURRENT_FILE | path expand | path dirname)
   let repo = if ($repo == null) { (git rev-parse --show-toplevel | str trim) } else { ($repo | path expand) }
 
   if ((($repo | path join ".git") | path type) != "dir") {
