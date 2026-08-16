@@ -8,7 +8,9 @@
 #     --argstr src /abs/path/to/secrets \
 #     --argstr nixpkgs /nix/store/...-nixpkgs
 #
-# Output: { "relpath": "file content" | "__MOCK_AGE__" for .age files, ... }
+# Output: { tree = { relpath: content | "__MOCK_AGE__" },
+#           files = [ { finalRel, oldRel, verbatim } ],
+#           dropped = [ oldRel ] }
 #
 # Rules (applied recursively, same types with same types):
 #   string  -> "mock"      int   -> 0        float -> 0.0
@@ -19,24 +21,30 @@
 #              (an agenix-encrypted "mock" blob) there verbatim
 #   other   -> "mock\n" placeholder
 #
-# Functions (attrset destructuring): re-emitted as a function so the shape is
-# preserved (function -> function). The mock keeps the same named arguments
-# (defaults preserve their presence via `? null`, the default VALUE is not
-# recoverable) and always an ellipsis; its body is the result of applying the
-# real function with guessed named inputs, then mocked. Guessing by name:
-#   lib    -> nixpkgs.lib
-#   pkgs   -> nixpkgs packages (import nixpkgs { inherit system; })
-#   config -> mock config: every `config.age.secrets.<name>.path` mention in
-#             the tree becomes `age.secrets.<name>.path = /tmp`
-#   args with defaults are skipped when applying (their default applies)
-#   any other required arg -> loud abort (documented limitation)
+# Per-folder overrides via `.noleaks.nix` (see PLAN.noleaks.md):
+#   filename   { alphabetize, compact } — how this folder's FILES are treated
+#   foldername { alphabetize, compact } — how this folder's SUBFOLDERS are treated
+#   folder     { "<rel>" = { filename, foldername, recurse } } — subfolder settings
+#   replace    { "<from>" = "<to>" } — literal string replacements
+# Top-level filename/foldername ≡ folder.".". Settings cascade; the nearest
+# (deepest) definition wins per key. `.noleaks.nix` is never emitted.
 #
-# Functions taking a single positional `config` argument (`config: ...`, no
-# attrset destructuring) are detected from the file text and treated the same
-# way: applied with the mock config and re-emitted as `config: ...`.
-#
-# Requires `nixpkgs` (a nixpkgs checkout path) only for functions that need
-# lib or pkgs; config-only functions work without it.
+#   alphabetize: rename entries to consecutive keys a, b, c, ... aa, ab ...
+#                (bijective base-26), files keep their extension.
+#   compact:     files merge into one file per extension "a.<ext>" (winner =
+#                the file with a replace block, else first by name; >1 replace
+#                blocks is a hard error; all files in the group must share the
+#                same schema, list lengths ignored). Extensionless files are
+#                NOT merged — they become a, b, ... ALPHABET[n]. Folders merge
+#                into a single "a" (winner = subfolder containing a replace
+#                block, else first by name).
+#   replace:     inline `# leaks.nix replace start/with/end` blocks and config
+#                pairs are literal string substitution. A file with applicable
+#                replacements ships its real text with substitutions (verbatim,
+#                not further mocked). Inline markers always win over config
+#                replace, which wins over the automatic rename pairs produced by
+#                alphabetize/compact (applied only to .nix sources, so imports
+#                of renamed files keep working).
 
 { src, nixpkgs ? null, system ? builtins.currentSystem }:
 
@@ -44,7 +52,8 @@ let
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction
     length concatStringsSep concatMap map filter mapAttrs substring abort functionArgs
-    listToAttrs;
+    listToAttrs elemAt split replaceStrings toJSON sort foldl' genList elem head hasAttr
+    stringLength any toString lessThan all;
 
   hasNixpkgs = nixpkgs != null && nixpkgs != "";
   pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
@@ -83,10 +92,193 @@ let
       "{ " + concatStringsSep " " (map (n: attrName n + " = " + serialize v.${n} + ";") (attrNames v)) + " }"
     else abort "mockify: cannot serialize value (type: ${builtins.typeOf v})";
 
+  # -- path helpers ----------------------------------------------------------
+
+  srcPath = if isString src then builtins.toPath src else src;
+
+  pathOf = rel: builtins.toPath (if rel == "" then toString srcPath else "${toString srcPath}/${rel}");
+
+  joinRel = a: b: if a == "" then b else a + "/" + b;
+
+  depth = rel:
+    let noSlash = replaceStrings [ "/" ] [ "" ] rel;
+    in stringLength rel - stringLength noSlash;
+
+  startsWith = prefix: s:
+    builtins.substring 0 (stringLength prefix) s == prefix;
+
+  isUnder = rel: t:
+    if t == "" then true
+    else rel == t || startsWith (t + "/") rel;
+
+  lastIndex = ch: s: let n = stringLength s; in
+    let go = i: if i < 0 then -1
+                else if substring i 1 s == ch then i
+                else go (i - 1);
+    in go (n - 1);
+
+  basename = rel:
+    let si = lastIndex "/" rel;
+    in if si < 0 then rel else substring (si + 1) (stringLength rel - si - 1) rel;
+
+  dirnameOf = rel:
+    let si = lastIndex "/" rel;
+    in if si < 0 then "" else substring 0 si rel;
+
+  # base + extension (extension includes the leading dot, "" if none)
+  splitName = name:
+    let di = lastIndex "." name;
+    in if di < 0 then { base = name; ext = ""; }
+       else { base = substring 0 di name; ext = substring di (stringLength name - di) name; };
+
+  isExt = ext: name: (splitName name).ext == ext;
+
+  # n-th consecutive key (bijective base-26 / Excel columns): 1->a, 26->z, 27->aa
+  alphabet = n:
+    let
+      mod = a: b: a - (a / b) * b;
+      go = m:
+        let n' = m - 1;
+            d = mod n' 26;
+            rest = n' / 26;
+            c = substring d 1 "abcdefghijklmnopqrstuvwxyz";
+        in if rest == 0 then c else go rest + c;
+    in go n;
+
+  contains = pat: s: pat != "" && (replaceStrings [ pat ] [ "" ] s != s);
+
+  # -- .noleaks.nix config cascade -------------------------------------------
+
+  defaultToggle = { alphabetize = false; compact = false; };
+  defaultCfg = { filename = defaultToggle; foldername = defaultToggle; };
+
+  # all directories (rel paths, root = "") in the tree
+  dirsOf = rel:
+    let entries = readDir (pathOf rel);
+        subs = sort lessThan (filter (n: entries.${n} == "directory") (attrNames entries));
+    in [ rel ] ++ concatMap (d: dirsOf (joinRel rel d)) subs;
+
+  allDirs = dirsOf "";
+
+  markerOf = rel:
+    let entries = readDir (pathOf rel); in
+    if hasAttr ".noleaks.nix" entries then
+      import (pathOf (joinRel rel ".noleaks.nix"))
+    else null;
+
+  markers = filter (m: m.cfg != null)
+    (map (rel: { dir = rel; cfg = markerOf rel; }) allDirs);
+
+  stripDots = p: if startsWith "./" p then substring 2 (stringLength p - 2) p else p;
+
+  # naming entries: { target, cfg = { filename, foldername }, recurse, mdepth }
+  namingEntries = concatMap (m:
+    let
+      self = {
+        target = m.dir;
+        cfg = {
+          filename = m.cfg.filename or defaultToggle;
+          foldername = m.cfg.foldername or defaultToggle;
+        };
+        recurse = false;
+        mdepth = depth m.dir;
+      };
+      folderEntries = concatMap (p:
+        let s = m.cfg.folder.${p};
+            t = if p == "." then m.dir else joinRel m.dir (stripDots p);
+        in [ {
+          target = t;
+          cfg = {
+            filename = s.filename or defaultToggle;
+            foldername = s.foldername or defaultToggle;
+          };
+          recurse = s.recurse or false;
+          mdepth = depth m.dir;
+        } ]) (attrNames (m.cfg.folder or {}));
+    in [ self ] ++ folderEntries) markers;
+
+  # effective naming config for a directory: merge of every entry that applies
+  # to it, outermost (shallowest) first, deepest wins per key.
+  effectiveCfg = rel:
+    let
+      applicable = filter (e:
+        e.target == rel || (e.recurse && isUnder rel e.target)) namingEntries;
+      ordered = sort (a: b:
+        a.mdepth < b.mdepth ||
+        (a.mdepth == b.mdepth && depth a.target < depth b.target)) applicable;
+      merge = acc: e: {
+        filename = acc.filename // e.cfg.filename;
+        foldername = acc.foldername // e.cfg.foldername;
+      };
+    in foldl' merge defaultCfg ordered;
+
+  # effective replace map: merge of every marker at-or-above the directory
+  # (a marker's replace applies to every file below it), deepest wins per key.
+  effectiveReplace = rel:
+    let
+      ancestors = filter (m: isUnder rel m.dir) markers;
+      ordered = sort (a: b: depth a.dir < depth b.dir) ancestors;
+    in foldl' (acc: m: acc // (m.cfg.replace or { })) { } ordered;
+
+  # -- inline replace blocks --------------------------------------------------
+
+  isMarkerLine = kind: line:
+    builtins.match "^[[:space:]]*#[[:space:]]*leaks\\.nix[[:space:]]+replace[[:space:]]+${kind}[[:space:]]*$" line != null;
+
+  anyLineMatch = re: text: any (l: isString l && builtins.match re l != null) (split "\n" text);
+
+  hasInlineMarkers = text:
+    anyLineMatch ".*#[[:space:]]*leaks\\.nix[[:space:]]+replace[[:space:]]+start.*" text;
+
+  parseInline = text:
+    let
+      lines = split "\n" text;
+      init = { phase = "none"; fromLines = [ ]; toLines = [ ]; pairs = [ ]; kept = [ ]; };
+      step = acc: line:
+        if !(isString line) then acc
+        else if isMarkerLine "start" line then acc // { phase = "from"; fromLines = [ ]; toLines = [ ]; }
+        else if isMarkerLine "with" line then acc // { phase = "to"; toLines = [ ]; }
+        else if isMarkerLine "end" line then
+          acc // {
+            phase = "none";
+            pairs = acc.pairs ++ [ {
+              from = concatStringsSep "\n" acc.fromLines;
+              to = concatStringsSep "\n" acc.toLines;
+            } ];
+          }
+        else if acc.phase == "from" then acc // { fromLines = acc.fromLines ++ [ line ]; }
+        else if acc.phase == "to" then acc // { toLines = acc.toLines ++ [ line ]; }
+        else acc // { kept = acc.kept ++ [ line ]; };
+      res = foldl' step init lines;
+    in {
+      pairs = filter (p: p.from != "") res.pairs;
+      stripped = concatStringsSep "\n" res.kept;
+    };
+
+  # apply a from->to attrset (longest from first); "" keys are skipped
+  applyPairs = text: merged:
+    let
+      ordered = sort (a: b: stringLength a > stringLength b)
+        (filter (k: k != "") (attrNames merged));
+    in if ordered == [ ] then text
+       else replaceStrings ordered (map (k: merged.${k}) ordered) text;
+
+  # -- schema (for compact same-schema check) --------------------------------
+  # attrset keys + leaf types must match; list lengths do NOT matter.
+
+  schemaOf = v:
+    if isAttrs v then { kind = "attrs"; keys = map (n: [ n (schemaOf v.${n}) ]) (attrNames v); }
+    else if isList v then { kind = "list"; }
+    else if isFunction v then { kind = "function"; args = map (n: { name = n; defaulted = (functionArgs v).${n}; }) (attrNames (functionArgs v)); }
+    else if isString v then { kind = "string"; }
+    else if isPath v then { kind = "string"; }
+    else if isInt v then { kind = "int"; }
+    else if isFloat v then { kind = "float"; }
+    else if isBool v then { kind = "bool"; }
+    else if v == null then { kind = "null"; }
+    else { kind = "unknown"; };
+
   # -- config guessing --------------------------------------------------------
-  # Every `.nix` file is scanned for `config.age.secrets.<name>.path` mentions;
-  # the mock config gives each referenced secret `path = /tmp`, so functions
-  # that read secret paths can be applied.
 
   secretNamesIn = text:
     let
@@ -94,50 +286,15 @@ let
       quoted = builtins.split "config\\.age\\.secrets\\.\"([^\"]+)\"\\.path" text;
     in concatMap (p: if isList p then [ (builtins.elemAt p 0) ] else []) (unquoted ++ quoted);
 
-  # a function file of the form `config: ...` (positional config arg)
   isPosConfig = text:
     let
-      lines = builtins.split "\n" text;
+      lines = split "\n" text;
       code = filter (l:
         builtins.isString l &&
         builtins.match "^[[:space:]]*$" l == null &&
         builtins.match "^[[:space:]]*#.*" l == null
       ) lines;
     in code != [ ] && builtins.match "^[[:space:]]*config:.*" (builtins.elemAt code 0) != null;
-
-  # -- file tree -------------------------------------------------------------
-  # First pass collects { rel, path } so config mentions can be read from every
-  # file before any file is mocked.
-
-  isExt = ext: name:
-    let l = builtins.stringLength name; e = builtins.stringLength ext; in
-    l >= e + 1 && substring (l - e) e name == ext;
-
-  tree = dir: rel:
-    let entries = readDir dir;
-    in concatMap (name:
-      if name == ".git" then [ ]
-      else let
-        p = builtins.toPath "${toString dir}/${name}";
-        r = if rel == "" then name else rel + "/" + name;
-      in
-        if entries.${name} == "directory" then tree p r
-        else [ { rel = r; path = p; } ]
-    ) (attrNames entries);
-
-  srcPath = if isString src then builtins.toPath src else src;
-  fileList = tree srcPath "";
-
-  secretNames = unique (concatMap
-    (f: secretNamesIn (builtins.readFile f.path))
-    (filter (f: isExt ".nix" f.rel) fileList));
-
-  mockConfig = {
-    age.secrets = listToAttrs (map (n: { name = n; value = { path = /tmp; }; }) secretNames);
-  };
-
-  # -- apply a function with guessed named inputs -----------------------------
-  # posConfig = true -> the function is `config: ...` (single positional arg).
 
   applyFn = posConfig: f:
     if posConfig then f mockConfig
@@ -155,7 +312,7 @@ let
         else abort "mockify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> { age.secrets.<name>.path = /tmp; }; arguments with defaults are skipped)";
     in f (listToAttrs (map (n: { name = n; value = guess n; }) required));
 
-  # -- leaf mocking: same type, safe value -----------------------------------
+  # -- leaf mocking -----------------------------------------------------------
 
   mock = v:
     if isString v then "mock"
@@ -169,33 +326,208 @@ let
     else if isFunction v then mock (applyFn false v)
     else abort "mockify: secrets must be pure data (cannot mock type ${builtins.typeOf v})";
 
-  # -- functions: re-emit as a function with the same named args --------------
-  # A function file is mocked AS a function (shape preserved): same named args
-  # (defaulted args keep their default-presence via `? null`), always `...`,
-  # and the body is the mocked result of applying it with the guessed inputs.
-  # `config: ...` files are re-emitted as `config: ...`.
-
   serializeFn = posConfig: f:
     let
       args = functionArgs f;
       argList = map (n: if args.${n} then attrName n + " ? null" else attrName n) (attrNames args);
-      head =
+      head' =
         if posConfig then "config"
         else if argList == [ ] then "{ ... }"
         else "{ " + concatStringsSep ", " argList + ", ... }";
-    in head + ": " + serialize (mock (applyFn posConfig f));
+    in head' + ": " + serialize (mock (applyFn posConfig f));
 
-  # -- file handling ---------------------------------------------------------
+  # -- file content -----------------------------------------------------------
 
-  mockNix = p:
+  mockNix = p: text:
     let v = import p;
-        text = builtins.readFile p;
     in if isFunction v then serializeFn (isPosConfig text) v else serialize (mock v);
 
-  mockFile = name: p:
-    if isExt ".nix" name then mockNix p
-    else if isExt ".age" name then "__MOCK_AGE__"
-    else "mock\n";
+  # -- tree walk --------------------------------------------------------------
+  # Pass 1: apply filename/foldername settings, producing the final file set and
+  # the rename map. A walk of a directory returns:
+  #   { files = [ { finalRel, oldRel, path } ], dirRenames = [ { from, to } ] }
+
+  # all files (pre-rename), relative to src root
+  treeFiles = rel: outRel:
+    let entries = readDir (pathOf rel);
+        names = sort lessThan (filter (n: n != ".git" && n != ".noleaks.nix") (attrNames entries));
+    in concatMap (n:
+      if entries.${n} == "directory" then treeFiles (joinRel rel n) (joinRel outRel n)
+      else [ { rel = joinRel outRel n; path = pathOf (joinRel rel n); } ]) names;
+
+  allFiles = treeFiles "" "";
+
+  inlineRels = map (f: f.rel) (filter (f: hasInlineMarkers (builtins.readFile f.path)) allFiles);
+
+  subtreeHasInline = dirRel: any (rel: isUnder rel dirRel) inlineRels;
+
+  mergeWalk = a: b: {
+    files = a.files ++ b.files;
+    dirRenames = a.dirRenames ++ b.dirRenames;
+    dropped = a.dropped ++ b.dropped;
+  };
+  emptyWalk = { files = [ ]; dirRenames = [ ]; dropped = [ ]; };
+  walkList = xs: foldl' mergeWalk emptyWalk xs;
+
+  fileRec = finalRel: oldRel: { inherit finalRel oldRel; path = pathOf oldRel; };
+
+  # Nix source usable for schema imports: inline marker blocks are stripped
+  # first, since a file carrying them is not necessarily valid Nix on its own.
+  schemaSourceOf = p:
+    let text = builtins.readFile p;
+    in if hasInlineMarkers text then (parseInline text).stripped else text; #TODO wrong. we need to consider replacements
+
+  mergeFileGroup = realRel: outRel: group:
+    let
+      winners = filter (f: elem (joinRel realRel f) inlineRels) group;
+      nonAge = filter (f: (splitName f).ext != ".age") group;
+      schemas = map (f:
+        let p = pathOf (joinRel realRel f);
+            text = builtins.readFile p;
+            v = import (builtins.toFile "schema.nix" (schemaSourceOf p));
+        in schemaOf (if isFunction v then applyFn (isPosConfig text) v else v)) nonAge;
+      sameSchema = nonAge == [ ] || (all (s: s == head schemas) schemas);
+    in
+      if length winners > 1 then
+        abort "mockify: compact ${realRel}: ${toString (length winners)} files have a replace block (${toJSON winners}); at most one allowed per compact group"
+      else if !sameSchema then
+        abort "mockify: compact ${realRel}: files have differing schema (${toJSON schemas}); same schema (keys + leaf types) required within a compact group"
+      else let
+        winner = if winners != [ ] then head winners else head group;
+        losers = filter (f: f != winner) group;
+      in {
+        files = [ (fileRec (joinRel outRel ("a" + (splitName winner).ext)) (joinRel realRel winner)) ];
+        dropped = map (f: { oldRel = joinRel realRel f; }) losers;
+      };
+
+  compactFiles = realRel: outRel: files:
+    let
+      withExt = filter (f: (splitName f).ext != "") files;
+      noExt = filter (f: (splitName f).ext == "") files;
+      exts = unique (map (f: (splitName f).ext) withExt);
+      merged = foldl' (acc: g: let m = mergeFileGroup realRel outRel g; in {
+        files = acc.files ++ m.files;
+        dropped = acc.dropped ++ m.dropped;
+      }) { files = [ ]; dropped = [ ]; } (map (e: filter (f: (splitName f).ext == e) withExt) exts);
+      noExtOut = map (i:
+        let f = elemAt noExt i;
+        in fileRec (joinRel outRel (alphabet (i + 1))) (joinRel realRel f))
+        (genList (i: i) (length noExt));
+    in { files = merged.files ++ noExtOut; dropped = merged.dropped; };
+
+  processFiles = realRel: outRel: files: toggle:
+    if toggle.compact then compactFiles realRel outRel files
+    else if toggle.alphabetize then
+      {
+        files = map (i:
+          let f = elemAt files i;
+              sn = splitName f;
+          in fileRec (joinRel outRel (alphabet (i + 1) + sn.ext)) (joinRel realRel f))
+          (genList (i: i) (length files));
+        dropped = [ ];
+      }
+    else
+      {
+        files = map (f: fileRec (joinRel outRel f) (joinRel realRel f)) files;
+        dropped = [ ];
+      };
+
+  compactDirs = realRel: outRel: dirs:
+    if dirs == [ ] then emptyWalk
+    else let
+      winners = filter (d: subtreeHasInline (joinRel realRel d)) dirs;
+    in
+      if length winners > 1 then
+        abort "mockify: compact ${realRel}: ${toString (length winners)} subfolders contain a replace block (${toJSON winners}); at most one allowed per compact group"
+      else let
+        winner = if winners != [ ] then head winners else head dirs;
+        losers = filter (d: d != winner) dirs;
+        dropped = concatMap (d:
+          map (f: { oldRel = f.rel; }) (treeFiles (joinRel realRel d) (joinRel realRel d))) losers;
+      in mergeWalk (walk (joinRel realRel winner) (joinRel outRel "a"))
+        { files = [ ]; dirRenames = [ ]; inherit dropped; };
+
+  walk = realRel: outRel:
+    let
+      cfg = effectiveCfg realRel;
+      entries = readDir (pathOf realRel);
+      names = sort lessThan (filter (n: n != ".git" && n != ".noleaks.nix") (attrNames entries));
+      files = filter (n: entries.${n} == "regular") names;
+      dirs = filter (n: entries.${n} == "directory") names;
+      fileOut = processFiles realRel outRel files cfg.filename;
+      dirOut =
+        if cfg.foldername.compact then compactDirs realRel outRel dirs
+        else if cfg.foldername.alphabetize then
+          walkList (map (i:
+            let d = elemAt dirs i;
+            in walk (joinRel realRel d) (joinRel outRel (alphabet (i + 1))))
+            (genList (i: i) (length dirs)))
+        else
+          walkList (map (d: walk (joinRel realRel d) (joinRel outRel d)) dirs);
+      dirRename =
+        if realRel == "" then [ ]
+        else if basename outRel != basename realRel
+             then [ { from = basename realRel; to = basename outRel; } ]
+             else [ ];
+    in {
+      files = fileOut.files ++ dirOut.files;
+      dropped = fileOut.dropped ++ dirOut.dropped;
+      dirRenames = dirRename ++ dirOut.dirRenames;
+    };
+
+  walkResult = walk "" "";
+
+  results = walkResult.files;
+  droppedRels = map (d: d.oldRel) walkResult.dropped;
+
+  renamePairs =
+    walkResult.dirRenames ++
+    map (r: { from = basename r.oldRel; to = basename r.finalRel; })
+      (filter (r: r.finalRel != r.oldRel) results);
+
+  autoPairs = listToAttrs (map (p: { name = p.from; value = p.to; }) renamePairs);
+
+  # -- pass 2: content --------------------------------------------------------
+
+  isVerbatim = r:
+    let
+      text = builtins.readFile r.path;
+      cfgR = effectiveReplace (dirnameOf r.oldRel);
+    in
+      hasInlineMarkers text ||
+      any (k: contains k text) (attrNames cfgR);
+
+  nixFiles = filter (r: isExt ".nix" (basename r.oldRel)) results;
+  structuralNix = filter (r: !(isVerbatim r)) nixFiles;
+
+  secretNames = unique (concatMap
+    (r: secretNamesIn (builtins.readFile r.path)) structuralNix);
+
+  mockConfig = {
+    age.secrets = listToAttrs (map (n: { name = n; value = { path = /tmp; }; }) secretNames);
+  };
+
+  contentOf = r:
+    let
+      name = basename r.oldRel;
+      text = builtins.readFile r.path;
+      dir = dirnameOf r.oldRel;
+      cfgR = effectiveReplace dir;
+      inline = parseInline text;
+      inlineMap = listToAttrs (map (p: { name = p.from; value = p.to; }) inline.pairs);
+      autoMap = if isExt ".nix" name then autoPairs else { };
+      merged = autoMap // cfgR // inlineMap;   # inline > config > auto
+      hasConfigMatch = any (k: contains k text) (attrNames cfgR);
+      verbatim = inline.pairs != [ ] || hasConfigMatch;
+    in
+      if isExt ".age" name then "__MOCK_AGE__"
+      else if verbatim then applyPairs inline.stripped merged
+      else if isExt ".nix" name then mockNix r.path text
+      else applyPairs "mock\n" cfgR;   # placeholder also gets config replaces
 
 in
-  builtins.listToAttrs (map (f: { name = f.rel; value = mockFile f.rel f.path; }) fileList)
+{
+  tree = listToAttrs (map (r: { name = r.finalRel; value = contentOf r; }) results);
+  files = map (r: { finalRel = r.finalRel; oldRel = r.oldRel; verbatim = isVerbatim r; }) results;
+  dropped = droppedRels;
+}

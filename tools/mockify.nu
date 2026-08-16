@@ -50,7 +50,8 @@ def main [src: string, out: string] {
   if $nix_result.exit_code != 0 {
     error make { msg: $"mockify: nix eval failed (exit ($nix_result.exit_code)):\n($nix_result.stderr)" }
   }
-  let map = ($nix_result.stdout | from json)
+  let result = ($nix_result.stdout | from json)
+  let map = $result.tree
   dbg $"parsed ($map | columns | length) entries"
 
   rm -rf $out
