@@ -30,7 +30,7 @@ let
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction length
     concatMap filter sort lessThan toJSON abort substring functionArgs listToAttrs map elem
-    elemAt genList fromJSON;
+    elemAt genList fromJSON split foldl' any concatStringsSep;
 
   hasNixpkgs = nixpkgs != null && nixpkgs != "";
   pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
@@ -153,6 +153,58 @@ let
     if sortedCombined == realPaths && mockPaths == finalRels then [ ]
     else [ "path mismatch: real=${toJSON realPaths} kept=${toJSON oldRels} dropped=${toJSON droppedRels} mock=${toJSON mockPaths} finalRels=${toJSON finalRels}" ];
 
-  errors = pathErrors ++ shapeErrors;
+  # -- inline marker invariant (mirrors mockify.nix) --------------------------
+  # A block's target (to) lines must be `#` comments; the from lines + the
+  # surrounding code then read as valid Nix before mockify strips the block.
+
+  isMarkerLine = kind: line:
+    builtins.match "^[[:space:]]*#[[:space:]]*leaks\\.nix[[:space:]]+replace[[:space:]]+${kind}[[:space:]]*$" line != null;
+
+  hasInlineMarkers = text:
+    any (l: isString l &&
+      builtins.match "^[[:space:]]*#[[:space:]]*leaks\\.nix[[:space:]]+replace[[:space:]]+start[[:space:]]*$" l != null)
+      (split "\n" text);
+
+  # every target line across the file's blocks
+  targetLinesOf = text:
+    let
+      lines = split "\n" text;
+      go = acc: line:
+        if !(isString line) then acc
+        else if isMarkerLine "start" line then acc // { phase = "from"; }
+        else if isMarkerLine "with" line then acc // { phase = "to"; }
+        else if isMarkerLine "end" line then acc // { phase = "none"; }
+        else if acc.phase == "to" then acc // { to = acc.to ++ [ line ]; }
+        else acc;
+    in (foldl' go { phase = "none"; to = [ ]; } lines).to;
+
+  # file with only the marker lines removed; from + target lines stay, so this
+  # is the content "before" the replacement is applied.
+  beforeContentOf = text:
+    concatStringsSep "\n" (filter (l:
+      isString l && !(isMarkerLine "start" l) && !(isMarkerLine "with" l) && !(isMarkerLine "end" l))
+      (split "\n" text));
+
+  validNix = text:
+    (builtins.tryEval (import (builtins.toFile "inline-before.nix" text))).success;
+
+  # null if the file obeys the invariant, else the violation reason
+  markerViolation = text:
+    let
+      badTargets = filter (l: l != "" && builtins.match "^[[:space:]]*#.*" l == null)
+        (targetLinesOf text);
+    in
+      if badTargets != [ ] then "target lines are not # comments (${toJSON badTargets})"
+      else if !(validNix (beforeContentOf text)) then "content before the replace block is not valid Nix"
+      else null;
+
+  markerErrors = concatMap (e:
+    let
+      path = builtins.toPath "${toString real}/${e.oldRel}";
+      viol = if hasInlineMarkers (builtins.readFile path) then markerViolation (builtins.readFile path) else null;
+    in if viol == null then [ ] else [ "marker invariant: ${e.oldRel}: ${viol}" ])
+    (filter (e: isExt ".nix" e.oldRel) mappingVal);
+
+  errors = pathErrors ++ shapeErrors ++ markerErrors;
 
 in { ok = errors == [ ]; inherit errors; }

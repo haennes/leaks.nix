@@ -230,6 +230,12 @@ let
   hasInlineMarkers = text:
     anyLineMatch ".*#[[:space:]]*leaks\\.nix[[:space:]]+replace[[:space:]]+start.*" text;
 
+  # content lines of a block are `#` comments so the file is valid Nix before
+  # replacement; drop the comment prefix when collecting the from/to text
+  stripCommentPrefix = line:
+    let m = builtins.match "^[[:space:]]*#[[:space:]]?(.*)$" line; in
+    if m == null then line else builtins.head m;
+
   parseInline = text:
     let
       lines = split "\n" text;
@@ -262,6 +268,43 @@ let
         (filter (k: k != "") (attrNames merged));
     in if ordered == [ ] then text
        else replaceStrings ordered (map (k: merged.${k}) ordered) text;
+
+  # -- inline marker invariant: the target lines are comments -----------------
+  # A block's target (to) lines must be `#` comments; the from lines + the
+  # surrounding code then read as valid Nix before mockify strips the block.
+
+  # every target line across the file's blocks
+  targetLinesOf = text:
+    let
+      lines = split "\n" text;
+      go = acc: line:
+        if !(isString line) then acc
+        else if isMarkerLine "start" line then acc // { phase = "from"; }
+        else if isMarkerLine "with" line then acc // { phase = "to"; }
+        else if isMarkerLine "end" line then acc // { phase = "none"; }
+        else if acc.phase == "to" then acc // { to = acc.to ++ [ line ]; }
+        else acc;
+    in (foldl' go { phase = "none"; to = [ ]; } lines).to;
+
+  # file with only the marker lines removed; from + target lines stay, so this
+  # is the content "before" the replacement is applied.
+  beforeContentOf = text:
+    concatStringsSep "\n" (filter (l:
+      isString l && !(isMarkerLine "start" l) && !(isMarkerLine "with" l) && !(isMarkerLine "end" l))
+      (split "\n" text));
+
+  validNix = text:
+    (builtins.tryEval (import (builtins.toFile "inline-before.nix" text))).success;
+
+  # null if the file obeys the invariant, else the violation reason
+  markerViolation = text:
+    let
+      badTargets = filter (l: l != "" && builtins.match "^[[:space:]]*#.*" l == null)
+        (targetLinesOf text);
+    in
+      if badTargets != [ ] then "target lines are not # comments (${toJSON badTargets})"
+      else if !(validNix (beforeContentOf text)) then "content before the replace block is not valid Nix"
+      else null;
 
   # -- schema (for compact same-schema check) --------------------------------
   # attrset keys + leaf types must match; list lengths do NOT matter.
@@ -525,8 +568,14 @@ let
       else if isExt ".nix" name then mockNix r.path text
       else applyPairs "mock\n" cfgR;   # placeholder also gets config replaces
 
+  badMarkers = filter (f: (markerViolation (builtins.readFile f.path)) != null)
+    (filter (f: isExt ".nix" (basename f.rel))
+      (filter (f: hasInlineMarkers (builtins.readFile f.path)) allFiles));
+
 in
-{
+if badMarkers != [ ] then
+  abort "mockify: inline replace block must be valid Nix before processing: ${toJSON (map (f: { file = f.rel; error = markerViolation (builtins.readFile f.path); }) badMarkers)}"
+else {
   tree = listToAttrs (map (r: { name = r.finalRel; value = contentOf r; }) results);
   files = map (r: { finalRel = r.finalRel; oldRel = r.oldRel; verbatim = isVerbatim r; }) results;
   dropped = droppedRels;

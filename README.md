@@ -59,8 +59,10 @@ published) that overrides the default rules for that folder:
   extension / one subfolder). `folder."<path>"` targets subfolders; `recurse`
   extends a setting below it. Settings cascade; the nearest definition wins.
 - `replace` — literal string substitutions, either via inline
-  `# leaks.nix replace start/with/end` blocks or config pairs. A file with an
-  applicable replacement ships its real text after substitution, verbatim.
+  `# leaks.nix replace start/with/end` blocks (the `from` content is real code,
+  the `to` content is written as `#` comments, so the file stays valid Nix) or
+  config pairs. A file with an applicable replacement ships its real text after
+  substitution, verbatim.
 
 Renamed/merged paths are auto-rewritten in the published copy so imports of
 renamed files keep working. Full spec: `PLAN.noleaks.md`.
