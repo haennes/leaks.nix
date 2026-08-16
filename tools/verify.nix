@@ -1,32 +1,36 @@
-# Verify: assert the mock tree mirrors the real tree.
-# Checks:
-#   - identical relative paths
-#   - every .nix file has identical structural shape (attrset keys, list lengths, leaf types)
-#   - every function .nix file keeps its signature (named args + default-presence)
+# Verify: assert the mock tree mirrors the real tree, given mockify's mapping.
 #
-# Function .nix files are applied with the same guessed named inputs as
-# mockify (lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> mock config
-# built from every `config.age.secrets.<name>.path` mention) before result-shape
-# comparison, so real and mock are compared both as callable functions and at
-# the value a consumer sees.
+# mockify.nix now renames/merges paths (alphabetize/compact) and ships some
+# files verbatim (inline replace blocks / config replace matches). This tool
+# therefore does NOT compare path sets directly — it checks that:
+#   - the source files the walk produced (mapping.oldRel) are exactly the real
+#     tree, and the mock tree is exactly the walk output (mapping.finalRel)
+#   - every non-verbatim .nix pair has identical structural shape
+#     (attrset keys, list lengths, leaf types) and, for functions, the same
+#     signature (named args + default-presence)
+#
+# Verbatim .nix files are intentionally real text (user-provided replace), so
+# nothing is verified structurally — there is no mock shape to compare.
 #
 # Usage:
 #   nix eval --impure --json -f ./verify.nix \
 #     --argstr src /abs/path/to/real/secrets \
-#     --argstr mock /abs/path/to/mock/secrets
-#   nix eval --impure --json -f ./verify.nix \
-#     --argstr src /abs/path/to/real/secrets \
 #     --argstr mock /abs/path/to/mock/secrets \
+#     --argstr mapping /path/to/mockify-files.json
+#     --argstr dropped /path/to/mockify-dropped.json
+#   nix eval --impure --json -f ./verify.nix \
+#     --argstr src ... --argstr mock ... --argstr mapping ... --argstr dropped ... \
 #     --argstr nixpkgs /nix/store/...-nixpkgs
 #
 # Output: { ok = <bool>, errors = [ ... ] }
 
-{ src, mock, nixpkgs ? null, system ? builtins.currentSystem }:
+{ src, mock, mapping, dropped ? [ ], nixpkgs ? null, system ? builtins.currentSystem }:
 
 let
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction length
-    concatMap filter sort lessThan toJSON abort substring functionArgs listToAttrs map;
+    concatMap filter sort lessThan toJSON abort substring functionArgs listToAttrs map elem
+    elemAt genList fromJSON;
 
   hasNixpkgs = nixpkgs != null && nixpkgs != "";
   pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
@@ -97,10 +101,12 @@ let
 
   asPath = p: if builtins.isString p then builtins.toPath p else p;
 
+  mappingVal = if isString mapping then fromJSON mapping else mapping;
+
   tree = dir: rel:
     let entries = readDir dir;
     in concatMap (name:
-      if name == ".git" then [ ]
+      if name == ".git" || name == ".noleaks.nix" then [ ]
       else let p = builtins.toPath "${toString dir}/${name}"; r = if rel == "" then name else rel + "/" + name; in
         if entries.${name} == "directory" then tree p r
         else [ r ]
@@ -112,31 +118,40 @@ let
   realPaths = sort lessThan (tree real "");
   mockPaths = sort lessThan (tree mocks "");
 
-  nixFiles = filter (p: isExt ".nix" p) realPaths;
+  oldRels = sort lessThan (map (e: e.oldRel) mappingVal);
+  finalRels = sort lessThan (map (e: e.finalRel) mappingVal);
+  droppedVal = if isString dropped then fromJSON dropped else dropped;
+  droppedRels = sort lessThan droppedVal;
+  sortedCombined = sort lessThan (oldRels ++ droppedRels);
+
+  checked = filter (e: isExt ".nix" e.oldRel && !e.verbatim) mappingVal;
 
   mockConfig = {
     age.secrets = listToAttrs (map (n: { name = n; value = { path = /tmp; }; })
-      (unique (concatMap (p: secretNamesIn (builtins.readFile (builtins.toPath "${toString real}/${p}"))) nixFiles)));
+      (unique (concatMap (p: secretNamesIn (builtins.readFile (builtins.toPath "${toString real}/${p}")))
+        (map (e: e.oldRel) checked))));
   };
 
-  checkShape = p:
+  checkShape = e:
     let
-      r = import (builtins.toPath "${toString real}/${p}");
-      m = import (builtins.toPath "${toString mocks}/${p}");
-      rPos = isPosConfig (builtins.readFile (builtins.toPath "${toString real}/${p}"));
-      mPos = isPosConfig (builtins.readFile (builtins.toPath "${toString mocks}/${p}"));
+      r = import (builtins.toPath "${toString real}/${e.oldRel}");
+      m = import (builtins.toPath "${toString mocks}/${e.finalRel}");
+      rPos = isPosConfig (builtins.readFile (builtins.toPath "${toString real}/${e.oldRel}"));
+      mPos = isPosConfig (builtins.readFile (builtins.toPath "${toString mocks}/${e.finalRel}"));
       sigErr =
         if !isFunction r && !isFunction m then [ ]
         else if shapeOf r == shapeOf m then [ ]
-        else [ "signature mismatch: ${p}" ];
-      shapeErr = if shapeOf (apply rPos r) == shapeOf (apply mPos m) then [ ] else [ "shape mismatch: ${p}" ];
+        else [ "signature mismatch: ${e.oldRel} -> ${e.finalRel}" ];
+      shapeErr =
+        if shapeOf (apply rPos r) == shapeOf (apply mPos m) then [ ]
+        else [ "shape mismatch: ${e.oldRel} -> ${e.finalRel}" ];
     in sigErr ++ shapeErr;
 
-  shapeErrors = concatMap checkShape nixFiles;
+  shapeErrors = concatMap checkShape checked;
 
   pathErrors =
-    if realPaths == mockPaths then [ ]
-    else [ "path mismatch: real=${toJSON realPaths} mock=${toJSON mockPaths}" ];
+    if sortedCombined == realPaths && mockPaths == finalRels then [ ]
+    else [ "path mismatch: real=${toJSON realPaths} kept=${toJSON oldRels} dropped=${toJSON droppedRels} mock=${toJSON mockPaths} finalRels=${toJSON finalRels}" ];
 
   errors = pathErrors ++ shapeErrors;
 
