@@ -1,0 +1,8 @@
+user = alice
+password = hunter2
+# leaks.nix replace start
+password = hunter2
+# leaks.nix replace with
+password = mock
+# leaks.nix replace end
+host = prod

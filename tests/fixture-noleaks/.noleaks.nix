@@ -1,0 +1,3 @@
+{
+  folder.".".filename.alphabetize = true;
+}

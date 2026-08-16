@@ -16,21 +16,32 @@
       mockify = args: import ./tools/mockify.nix ({ nixpkgs = nixpkgs; system = system; } // args);
       verify = args: import ./tools/verify.nix ({ nixpkgs = nixpkgs; system = system; } // args);
       fixture = ./tests/fixture;
+      fixtureNoleaks = ./tests/fixture-noleaks;
+      fixtureBadSchema = ./tests/fixture-bad-schema;
+      fixtureBadMulti = ./tests/fixture-bad-multi;
       fixtureConfig = ./tests/fixture-config;
 
-      # The mock tree materialized in the store, built purely from mockify.nix.
-      mockTree = pkgs.runCommand "mock-secrets" { } (
-        lib.concatStringsSep "\n" (lib.mapAttrsToList (rel: content:
-          let
-            src =
-              if content == "__MOCK_AGE__" then ./tools/mock.age
-              else builtins.toFile "mock-${lib.replaceStrings [ "/" ] [ "_" ] rel}" content;
-          in
-          "install -D -m 0644 ${src} \"$out/${rel}\"") (mockify { src = fixture; }))
-      );
+      fixtureMock = mockify { src = fixture; };
+      noleaksMock = mockify { src = fixtureNoleaks; };
+
+      # Materialize a mockify tree in the store.
+      mkMockTree = name: mock:
+        pkgs.runCommand name { } (
+          lib.concatStringsSep "\n" (lib.mapAttrsToList (rel: content:
+            let
+              src =
+                if content == "__MOCK_AGE__" then ./tools/mock.age
+                else builtins.toFile "mock-${lib.replaceStrings [ "/" ] [ "_" ] rel}" content;
+            in
+            "install -D -m 0644 ${src} \"$out/${rel}\"") mock.tree)
+        );
+
+      mockTree = mkMockTree "mock-secrets" fixtureMock;
+      noleaksTree = mkMockTree "mock-secrets-noleaks" noleaksMock;
 
       # Pure structural equality between fixture and its mock.
-      verifyResult = verify { src = fixture; mock = mockTree; };
+      verifyResult = verify { src = fixture; mock = mockTree; mapping = fixtureMock.files; dropped = fixtureMock.dropped; };
+      noleaksVerifyResult = verify { src = fixtureNoleaks; mock = noleaksTree; mapping = noleaksMock.files; dropped = noleaksMock.dropped; };
 
       # agenix rules for the mock .age blob (used by the VM decrypt check).
       rulesFile = pkgs.writeText "mock-rules.nix" ''
@@ -66,6 +77,7 @@
           };
           testScript = ''
             machine.wait_for_unit("multi-user.target")
+            machine.succeed("mkdir -p /tmp/work")
             machine.succeed("cp -r ${fixture}/. /tmp/work/secrets/")
             machine.succeed("chmod -R u+w /tmp/work/secrets")
 
@@ -135,6 +147,98 @@
           echo "check-mockify: ok"
           touch $out
         '';
+
+        # --- .noleaks.nix: alphabetize/compact/replace/recurse -----------
+        noleaks = pkgs.runCommand "check-noleaks" { } ''
+          set -euxo pipefail
+          exec > >(tee "$TMPDIR/trace.log") 2>&1
+
+          ${lib.optionalString (!noleaksVerifyResult.ok) ''
+            echo "noleaks verify failed: ${builtins.toJSON noleaksVerifyResult.errors}" >&2
+            exit 1
+          ''}
+
+          # root folder."." alphabetize: filea/fileb -> a.nix/b.nix
+          grep -q '{ alpha = 0; }' ${noleaksTree}/a.nix
+          grep -q '{ beta = 0; }' ${noleaksTree}/b.nix
+          test ! -e ${noleaksTree}/filea.nix
+          test ! -e ${noleaksTree}/fileb.nix
+
+          # folder file alphabetize keeps extensions
+          cmp ${noleaksTree}/alphabetized/a.age ${tools}/mock.age
+          cmp ${noleaksTree}/alphabetized/b.age ${tools}/mock.age
+          test ! -e ${noleaksTree}/alphabetized/first.age
+          test ! -e ${noleaksTree}/alphabetized/second.age
+
+          # compact: one file per extension, first-by-name winner (bar < foo)
+          grep -q '{ foo = 0; }' ${noleaksTree}/compact/a.nix
+          cmp ${noleaksTree}/compact/a.age ${tools}/mock.age
+          grep -q 'mock' ${noleaksTree}/compact/a
+          grep -q 'mock' ${noleaksTree}/compact/b
+          test ! -e ${noleaksTree}/compact/foo.nix
+          test ! -e ${noleaksTree}/compact/bar.nix
+          test ! -e ${noleaksTree}/compact/baz.age
+          test ! -e ${noleaksTree}/compact/plain1
+          test ! -e ${noleaksTree}/compact/plain2
+
+          # compact with a replace-block winner
+          grep -q '{ foo = 0; }' ${noleaksTree}/compact-replace/a.nix
+          test ! -e ${noleaksTree}/compact-replace/b.nix
+
+          # folder compact: winner = subfolder containing a replace block
+          grep -q 'token = mock' ${noleaksTree}/folders/a/secret.nix
+          test ! -e ${noleaksTree}/folders/keepme
+          test ! -e ${noleaksTree}/folders/dropme
+
+          # recurse: folder."./inner" applies below inner
+          grep -q '{ f = 0; }' ${noleaksTree}/recurse/inner/a/f.nix
+          grep -q '{ g = 0; }' ${noleaksTree}/recurse/inner/b/g.nix
+          test ! -e ${noleaksTree}/recurse/inner/one
+          test ! -e ${noleaksTree}/recurse/inner/two
+
+          # config replace + inline (inline wins) + verbatim real text
+          grep -q 'password = mock' ${noleaksTree}/replace/conf.txt
+          ! grep -q 'config-won' ${noleaksTree}/replace/conf.txt
+          ! grep -q 'hunter2' ${noleaksTree}/replace/conf.txt
+          grep -q 'password = "mock"' ${noleaksTree}/replace/data.nix
+          grep -q 'mock' ${noleaksTree}/replace/other.txt
+
+          # auto rename pairs rewrite references in verbatim files
+          grep -q 'a.age' ${noleaksTree}/refs/uses.nix
+          ! grep -q 'first.age' ${noleaksTree}/refs/uses.nix
+
+          # marker files never emitted
+          test ! -e ${noleaksTree}/.noleaks.nix
+          test ! -e ${noleaksTree}/replace/.noleaks.nix
+
+          echo "check-noleaks: ok"
+          touch $out
+        '';
+
+        # --- .noleaks.nix hard errors --------------------------------
+        # compact groups with >1 replace block or differing schemas must
+        # abort during mockify evaluation. Requires a VM: sandboxed builders
+        # cannot run `nix eval`.
+        noleaks-fail = pkgs.testers.runNixOSTest {
+          name = "noleaks-abort";
+          nodes.machine = { pkgs, ... }: {
+            environment.systemPackages = [ pkgs.nushell pkgs.nix ];
+            nix.settings.experimental-features = [ "nix-command" "flakes" ];
+          };
+          testScript = ''
+            machine.wait_for_unit("multi-user.target")
+
+            # two replace blocks in one compact group -> hard error
+            machine.succeed("set +e; nix eval --impure --json --expr 'import ${tools}/mockify.nix { src = ${fixtureBadMulti}; }' >/dev/null 2>/tmp/badmulti.err; echo $? > /tmp/badmulti.code")
+            machine.succeed("test \"$(cat /tmp/badmulti.code)\" -ne 0")
+            machine.succeed("grep -q 'at most one allowed per compact group' /tmp/badmulti.err")
+
+            # differing schema in one compact group -> hard error
+            machine.succeed("set +e; nix eval --impure --json --expr 'import ${tools}/mockify.nix { src = ${fixtureBadSchema}; }' >/dev/null 2>/tmp/badschema.err; echo $? > /tmp/badschema.code")
+            machine.succeed("test \"$(cat /tmp/badschema.code)\" -ne 0")
+            machine.succeed("grep -q 'differing schema' /tmp/badschema.err")
+          '';
+        };
 
         # --- nixpkgs injection ------------------------------------------
         # The push-hook (publish-public.nu) resolves the config repo's flake

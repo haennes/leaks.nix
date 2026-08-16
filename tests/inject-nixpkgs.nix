@@ -24,7 +24,7 @@ let
     system = if system != null then system else builtins.currentSystem;
   } // args);
 
-  out = mockify { src = ./fixture; };
+  out = (mockify { src = ./fixture; }).tree;
   tokens = out."tokens.nix";
   wifi = out."wifi.nix";
   machine = out."machine.nix";
