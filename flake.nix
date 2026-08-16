@@ -77,34 +77,7 @@
         mockify = import ./tests/checks/mockify.nix ctx;
         noleaks = import ./tests/checks/noleaks.nix ctx;
         noleaks-fail = import ./tests/checks/noleaks-fail.nix ctx;
-
-        # --- nixpkgs injection ------------------------------------------
-        # The push-hook (publish-public.nu) resolves the config repo's flake
-        # `nixpkgs` input via getFlake when LEAKS_NIXPKGS is unset. getFlake
-        # on an arbitrary path is impure, so this check runs the same test
-        # purely: the fixture-config lockfile pins the exact nixpkgs the hook
-        # would resolve, and we assert it matches the input the test mocks
-        # with — then run the full injection assertions.
-        inject-nixpkgs = let
-          fixtureLock = builtins.fromJSON (builtins.readFile "${fixtureConfig}/flake.lock");
-          locked = fixtureLock.nodes.nixpkgs.locked;
-          injected = import ./tests/inject-nixpkgs.nix { nixpkgs = nixpkgs; system = system; };
-        in pkgs.runCommand "check-inject-nixpkgs" { } ''
-          set -euxo pipefail
-
-          # the hook's getFlake resolution must land on the same nixpkgs
-          # that the pure test mocks with (rev + narHash identity)
-          test "${locked.rev}" = "${nixpkgs.rev}"
-          test "${locked.narHash}" = "${nixpkgs.narHash}"
-
-          ${lib.optionalString (!injected.ok) ''
-            echo "inject-nixpkgs verify failed: ${builtins.toJSON injected.tokens}" >&2
-            exit 1
-          ''}
-
-          echo "check-inject-nixpkgs: ok (injected ${injected.injected})"
-          touch $out
-        '';
+        inject-nixpkgs = import ./tests/checks/inject-nixpkgs.nix ctx;
 
         # --- pre-push hook end-to-end in a NixOS VM -----------------------
         # install-hooks.nu symlinks tools/pre-push.nu into .git/hooks/pre-push.
