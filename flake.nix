@@ -80,23 +80,7 @@
         inject-nixpkgs = import ./tests/checks/inject-nixpkgs.nix ctx;
         hook = import ./tests/checks/hook.nix ctx;
         submodule = import ./tests/checks/submodule.nix ctx;
-
-        # --- agenix decrypt inside a NixOS VM ---------------------------
-        # The VM has a writable store state, so agenix can spawn
-        # nix-instantiate. Decrypts the mock .age blob to "mock".
-        agenix-decrypt = pkgs.testers.runNixOSTest {
-          name = "agenix-decrypt";
-          nodes.machine = { ... }: {
-            environment.systemPackages = [ agenix.packages.${system}.default ];
-          };
-          testScript = ''
-            machine.wait_for_unit("multi-user.target")
-            machine.succeed(
-                "cd ${mockTree} && RULES=${rulesFile} agenix -i ${tools}/mock-ssh-key -d service.age > /tmp/got"
-            )
-            machine.succeed("test \"$(cat /tmp/got)\" = \"mock\"")
-          '';
-        };
+        agenix-decrypt = import ./tests/checks/agenix-decrypt.nix ctx;
 
         # --- publish: git assembly + push, no nix eval --------------------
         publish = pkgs.runCommand "check-publish"
