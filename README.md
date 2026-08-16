@@ -49,13 +49,34 @@ Recursive, applied to every file — zero real bytes copied:
 - `builtins.readDir` recursion guarantees identical relative paths and directory
   structure. Git plumbing (`.git`) is excluded from both trees.
 
+## Per-folder overrides: `.noleaks.nix`
+
+A folder may contain a `.noleaks.nix` (committed in the private repo only, never
+published) that overrides the default rules for that folder:
+
+- `filename` / `foldername` — `alphabetize` (consecutive keys `a, b, …, z, aa,
+  …`, files keep their extension) or `compact` (merge into one entry per file
+  extension / one subfolder). `folder."<path>"` targets subfolders; `recurse`
+  extends a setting below it. Settings cascade; the nearest definition wins.
+- `replace` — literal string substitutions, either via inline
+  `# leaks.nix replace start/with/end` blocks or config pairs. A file with an
+  applicable replacement ships its real text after substitution, verbatim.
+
+Renamed/merged paths are auto-rewritten in the published copy so imports of
+renamed files keep working. Full spec: `PLAN.noleaks.md`.
+
 ## Verification
 
-`nix flake check` runs four real checks:
+`nix flake check` runs the following checks:
 
 - `mockify` — pure build of the mock tree from `tests/fixture`, asserts the
   leaf mocks (`"mock"`, `0`, `0.0`, `false`, `null`, list shape) and that every
   `.age` mock is byte-identical to `tools/mock.age`.
+- `noleaks` — pure build of the mock tree from `tests/fixture-noleaks`, asserts
+  alphabetize/compact/replace/recurse behaviour and that `.noleaks.nix` files
+  are never emitted; `verify.nix` covers the renamed/merged path mapping.
+- `noleaks-fail` (VM) — compact groups with >1 replace block or differing
+  schemas must abort loudly during mockify evaluation.
 - `inject-nixpkgs` — asserts the push-hook's nixpkgs injection: the config
   repo's flake `nixpkgs` input (as pinned in `tests/fixture-config`'s
   lockfile, rev + narHash) is what the hook resolves and injects, and that
@@ -65,12 +86,18 @@ Recursive, applied to every file — zero real bytes copied:
   bare public remote, runs `publish-tree.nu`, then asserts the public clone has
   no `.gitmodules`, no submodule, and no real secret bytes.
 - `hook` (VM test) — installs the pre-push hook into a config repo, pushes to a
-  public remote, and asserts the end-to-end publish works. Runs in a NixOS VM
-  because the hook chain spawns `nix eval` (nested `nix` is impossible in a
-  sandboxed builder).
+  public remote, and asserts the end-to-end publish works.
+- `submodule` (VM test) — a freshly cloned config repo with an uninitialized
+  then-initialized `secrets` submodule must publish identically.
 - `agenix-decrypt` — a NixOS VM test that runs the real `agenix` inside the VM
   (nested `nix` is impossible in a sandboxed builder) and decrypts the mock
   `.age` blob to `"mock"`.
+- `debug` (VM test) — `MOCKIFY_DEBUG=1` enables stderr trace lines in the
+  nushell tools; unset they stay silent, output is identical, and debug output
+  never masks a failure exit code.
+
+These run in a NixOS VM whenever the chain spawns `nix eval` (nested `nix` is
+impossible in a sandboxed builder).
 
 ## Usage
 
