@@ -236,6 +236,17 @@ let
     let m = builtins.match "^[[:space:]]*#[[:space:]]?(.*)$" line; in
     if m == null then line else builtins.head m;
 
+  # Scan for `# leaks.nix replace start/with/end` blocks.
+  #
+  # Between start/with: from-lines are real uncommented Nix (the secret).
+  # Between with/end:   to-lines are `#`-commented mock content.
+  #
+  # Returns:
+  #   pairs    – [{ from; to }] per block (built from raw from / stripped to)
+  #   stripped – the full file with only the three marker lines removed; from-
+  #              lines are kept as-is (they ARE the real content) and to-lines
+  #              are dropped.  This is the text fed to `applyPairs` (replaceStrings)
+  #              so the from-text must be present for the swap to take effect.
   parseInline = text:
     let
       lines = split "\n" text;
