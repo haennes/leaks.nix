@@ -1,1 +1,1 @@
-{ token = other; }
+{ token = "other"; }

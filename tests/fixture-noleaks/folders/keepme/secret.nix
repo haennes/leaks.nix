@@ -1,5 +1,5 @@
 # leaks.nix replace start
-{ token = real; }
+{ token = "real"; }
 # leaks.nix replace with
-# { token = mock; }
+# { token = "mock"; }
 # leaks.nix replace end
