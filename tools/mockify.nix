@@ -242,37 +242,38 @@ let
   # Between with/end:   to-lines are `#`-commented mock content.
   #
   # Returns:
-  #   pairs    – [{ from; to }] per block (built from raw from / stripped to)
-  #   stripped – the full file with only the three marker lines removed; from-
-  #              lines are kept as-is (they ARE the real content) and to-lines
-  #              are dropped.  This is the text fed to `applyPairs` (replaceStrings)
-  #              so the from-text must be present for the swap to take effect.
+  #   original – the file with only the three marker lines removed; from-lines
+  #              stay in place, to-lines are dropped.  Used for schema import.
+  #   replaced – the file with marker lines removed AND from-lines swapped for
+  #              to-lines (the mock).  This is the final mock content for the
+  #              block regions; only surrounding (non-block) text still needs
+  #              auto/config replaces applied by the caller.
+  #   hasBlock – true when at least one block was found (used for the verbatim flag).
   parseInline = text:
     let
       lines = split "\n" text;
-      init = { phase = "none"; fromLines = [ ]; toLines = [ ]; pairs = [ ]; kept = [ ]; };
+      init = { phase = "none"; toLines = [ ];
+               hasBlock = false; original = [ ]; replaced = [ ]; };
       step = acc: line:
         if !(isString line) then acc
-        else if isMarkerLine "start" line then acc // { phase = "from"; fromLines = [ ]; toLines = [ ]; }
+        else if isMarkerLine "start" line then acc // { phase = "from"; toLines = [ ]; }
         else if isMarkerLine "with" line then acc // { phase = "to"; toLines = [ ]; }
         else if isMarkerLine "end" line then
           acc // {
             phase = "none";
-            pairs = acc.pairs ++ [ {
-              from = concatStringsSep "\n" acc.fromLines;
-              to = concatStringsSep "\n" acc.toLines;
-            } ];
+            hasBlock = true;
+            replaced = acc.replaced ++ [ (concatStringsSep "\n" acc.toLines) ];
           }
         else if acc.phase == "from" then acc // {
-          fromLines = acc.fromLines ++ [ line ];
-          kept = acc.kept ++ [ line ];
+          original = acc.original ++ [ line ];
         }
         else if acc.phase == "to" then acc // { toLines = acc.toLines ++ [ (stripCommentPrefix line) ]; }
-        else acc // { kept = acc.kept ++ [ line ]; };
+        else acc // { original = acc.original ++ [ line ]; replaced = acc.replaced ++ [ line ]; };
       res = foldl' step init lines;
     in {
-      pairs = filter (p: p.from != "") res.pairs;
-      stripped = concatStringsSep "\n" res.kept;
+      inherit (res) hasBlock;
+      original = concatStringsSep "\n" res.original;
+      replaced = concatStringsSep "\n" res.replaced;
     };
 
   # apply a from->to attrset (longest from first); "" keys are skipped
@@ -432,7 +433,7 @@ let
   # first, since a file carrying them is not necessarily valid Nix on its own.
   schemaSourceOf = p:
     let text = builtins.readFile p;
-    in if hasInlineMarkers text then (parseInline text).stripped else text; #TODO wrong. we need to consider replacements
+    in if hasInlineMarkers text then (parseInline text).original else text;
 
   mergeFileGroup = realRel: outRel: group:
     let
@@ -571,14 +572,13 @@ let
       dir = dirnameOf r.oldRel;
       cfgR = effectiveReplace dir;
       inline = parseInline text;
-      inlineMap = listToAttrs (map (p: { name = p.from; value = p.to; }) inline.pairs);
       autoMap = if isExt ".nix" name then autoPairs else { };
-      merged = autoMap // cfgR // inlineMap;   # inline > config > auto
+      merged = autoMap // cfgR;
       hasConfigMatch = any (k: contains k text) (attrNames cfgR);
-      verbatim = inline.pairs != [ ] || hasConfigMatch;
+      verbatim = inline.hasBlock || hasConfigMatch;
     in
       if isExt ".age" name then "__MOCK_AGE__"
-      else if verbatim then applyPairs inline.stripped merged
+      else if verbatim then applyPairs inline.replaced merged
       else if isExt ".nix" name then mockNix r.path text
       else applyPairs "mock\n" cfgR;   # placeholder also gets config replaces
 
