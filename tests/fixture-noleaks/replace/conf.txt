@@ -1,5 +1,4 @@
 user = alice
-password = hunter2
 # leaks.nix replace start
 password = hunter2
 # leaks.nix replace with

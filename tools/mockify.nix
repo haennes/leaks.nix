@@ -38,13 +38,14 @@
 #                NOT merged — they become a, b, ... ALPHABET[n]. Folders merge
 #                into a single "a" (winner = subfolder containing a replace
 #                block, else first by name).
-#   replace:     inline `# leaks.nix replace start/with/end` blocks and config
-#                pairs are literal string substitution. A file with applicable
-#                replacements ships its real text with substitutions (verbatim,
-#                not further mocked). Inline markers always win over config
-#                replace, which wins over the automatic rename pairs produced by
-#                alphabetize/compact (applied only to .nix sources, so imports
-#                of renamed files keep working).
+#   replace:     inline `# leaks.nix replace start/with/end` blocks (.nix
+#                files only) and config pairs are literal string substitution.
+#                A file with applicable replacements ships its real text with
+#                substitutions (verbatim, not further mocked). Inline markers
+#                always win over config replace for .nix files, which wins over
+#                the automatic rename pairs produced by alphabetize/compact
+#                (applied only to .nix sources, so imports of renamed files keep
+#                working).
 
 { src, nixpkgs ? null, system ? builtins.currentSystem }:
 
@@ -571,15 +572,16 @@ let
       text = builtins.readFile r.path;
       dir = dirnameOf r.oldRel;
       cfgR = effectiveReplace dir;
+      isNix = isExt ".nix" name;
       inline = parseInline text;
-      autoMap = if isExt ".nix" name then autoPairs else { };
+      autoMap = if isNix then autoPairs else { };
       merged = autoMap // cfgR;
       hasConfigMatch = any (k: contains k text) (attrNames cfgR);
-      verbatim = inline.hasBlock || hasConfigMatch;
+      verbatim = (isNix && inline.hasBlock) || hasConfigMatch;
     in
       if isExt ".age" name then "__MOCK_AGE__"
-      else if verbatim then applyPairs inline.replaced merged
-      else if isExt ".nix" name then mockNix r.path text
+      else if verbatim then applyPairs (if isNix && inline.hasBlock then inline.replaced else text) merged
+      else if isNix then mockNix r.path text
       else applyPairs "mock\n" cfgR;   # placeholder also gets config replaces
 
   badMarkers = filter (f: (markerViolation (builtins.readFile f.path)) != null)

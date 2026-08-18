@@ -48,10 +48,14 @@ pkgs.runCommand "check-noleaks" { } ''
   test ! -e ${noleaksTree}/recurse/inner/one
   test ! -e ${noleaksTree}/recurse/inner/two
 
-  # config replace + inline (inline wins) + verbatim real text
-  grep -q 'password = mock' ${noleaksTree}/replace/conf.txt
-  ! grep -q 'config-won' ${noleaksTree}/replace/conf.txt
-  ! grep -q 'hunter2' ${noleaksTree}/replace/conf.txt
+  # config replace (inline ignored for .txt) + verbatim real text for .nix
+  grep -q '^password = config-won$' ${noleaksTree}/replace/conf.txt
+  ! grep -q '^password = hunter2$' ${noleaksTree}/replace/conf.txt
+  # to-line comment still present (inline block not processed for .txt)
+  grep -q '^# leaks.nix replace start$' ${noleaksTree}/replace/conf.txt
+  grep -q '^# leaks.nix replace with$' ${noleaksTree}/replace/conf.txt
+  grep -q '^# password = mock$' ${noleaksTree}/replace/conf.txt
+  grep -q '^# leaks.nix replace end$' ${noleaksTree}/replace/conf.txt
   grep -q 'password = "mock"' ${noleaksTree}/replace/data.nix
   grep -q 'mock' ${noleaksTree}/replace/other.txt
 
