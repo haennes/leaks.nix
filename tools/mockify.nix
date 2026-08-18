@@ -252,8 +252,11 @@ let
               to = concatStringsSep "\n" acc.toLines;
             } ];
           }
-        else if acc.phase == "from" then acc // { fromLines = acc.fromLines ++ [ line ]; }
-        else if acc.phase == "to" then acc // { toLines = acc.toLines ++ [ line ]; }
+        else if acc.phase == "from" then acc // {
+          fromLines = acc.fromLines ++ [ line ];
+          kept = acc.kept ++ [ line ];
+        }
+        else if acc.phase == "to" then acc // { toLines = acc.toLines ++ [ (stripCommentPrefix line) ]; }
         else acc // { kept = acc.kept ++ [ line ]; };
       res = foldl' step init lines;
     in {
