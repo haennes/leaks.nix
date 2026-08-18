@@ -38,7 +38,7 @@ pkgs.runCommand "check-noleaks" { } ''
   test ! -e ${noleaksTree}/compact-replace/b.nix
 
   # folder compact: winner = subfolder containing a replace block
-  grep -q 'token = mock' ${noleaksTree}/folders/a/secret.nix
+  grep -q 'token = "mock"' ${noleaksTree}/folders/a/secret.nix
   test ! -e ${noleaksTree}/folders/keepme
   test ! -e ${noleaksTree}/folders/dropme
 
