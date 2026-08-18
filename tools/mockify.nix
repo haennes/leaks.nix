@@ -230,8 +230,8 @@ let
   hasInlineMarkers = text:
     anyLineMatch ".*#[[:space:]]*leaks\\.nix[[:space:]]+replace[[:space:]]+start.*" text;
 
-  # content lines of a block are `#` comments so the file is valid Nix before
-  # replacement; drop the comment prefix when collecting the from/to text
+  # to-lines are `#`-commented mock content; drop the comment prefix when
+  # collecting the replacement text (from-lines are real and never stripped)
   stripCommentPrefix = line:
     let m = builtins.match "^[[:space:]]*#[[:space:]]?(.*)$" line; in
     if m == null then line else builtins.head m;
