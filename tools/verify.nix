@@ -27,6 +27,9 @@
 { src, mock, mapping, dropped ? [ ], nixpkgs ? null, system ? builtins.currentSystem }:
 
 let
+  lib = import ./lib.nix { toolName = "verify"; };
+  inherit (lib) unique;
+
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction length
     concatMap filter sort lessThan toJSON abort substring functionArgs listToAttrs map elem
@@ -35,14 +38,6 @@ let
   hasNixpkgs = nixpkgs != null && nixpkgs != "";
   pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
   nixpkgsLib = if hasNixpkgs then pkgsSet.lib else null;
-
-  # no builtins.unique on this Lix: dedup by tracking seen values
-  unique = xs: let n = builtins.length xs; in
-    builtins.concatMap (i:
-      let x = builtins.elemAt xs i;
-          seen = builtins.genList (j: builtins.elemAt xs j) i;
-      in if builtins.elem x seen then [ ] else [ x ])
-    (builtins.genList (i: i) n);
 
   # -- config guessing (mirrors mockify.nix) ---------------------------------
   # Same extraction and mock config as mockify, so both apply functions with

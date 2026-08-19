@@ -50,6 +50,9 @@
 { src, nixpkgs ? null, system ? builtins.currentSystem }:
 
 let
+  lib = import ./lib.nix { toolName = "mockify"; };
+  inherit (lib) unique;
+
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction
     length concatStringsSep concatMap map filter mapAttrs substring abort functionArgs
@@ -59,14 +62,6 @@ let
   hasNixpkgs = nixpkgs != null && nixpkgs != "";
   pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
   nixpkgsLib = if hasNixpkgs then pkgsSet.lib else null;
-
-  # no builtins.unique on this Lix: dedup by tracking seen values
-  unique = xs: let n = builtins.length xs; in
-    builtins.concatMap (i:
-      let x = builtins.elemAt xs i;
-          seen = builtins.genList (j: builtins.elemAt xs j) i;
-      in if builtins.elem x seen then [ ] else [ x ])
-    (builtins.genList (i: i) n);
 
   # -- string escaping -------------------------------------------------------
 
