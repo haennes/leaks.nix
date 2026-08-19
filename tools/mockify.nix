@@ -50,18 +50,14 @@
 { src, nixpkgs ? null, system ? builtins.currentSystem }:
 
 let
-  lib = import ./lib.nix { toolName = "mockify"; };
-  inherit (lib) unique;
+  lib = import ./lib.nix { toolName = "mockify"; inherit nixpkgs system; };
+  inherit (lib) unique hasNixpkgs pkgsSet nixpkgsLib;
 
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction
     length concatStringsSep concatMap map filter mapAttrs substring abort functionArgs
     listToAttrs elemAt split replaceStrings toJSON sort foldl' genList elem head hasAttr
     stringLength any toString lessThan all;
-
-  hasNixpkgs = nixpkgs != null && nixpkgs != "";
-  pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
-  nixpkgsLib = if hasNixpkgs then pkgsSet.lib else null;
 
   # -- string escaping -------------------------------------------------------
 

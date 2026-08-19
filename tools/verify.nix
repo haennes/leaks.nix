@@ -27,17 +27,13 @@
 { src, mock, mapping, dropped ? [ ], nixpkgs ? null, system ? builtins.currentSystem }:
 
 let
-  lib = import ./lib.nix { toolName = "verify"; };
-  inherit (lib) unique;
+  lib = import ./lib.nix { toolName = "verify"; inherit nixpkgs system; };
+  inherit (lib) unique hasNixpkgs pkgsSet nixpkgsLib;
 
   inherit (builtins)
     readDir attrNames isAttrs isList isString isInt isFloat isBool isPath isFunction length
     concatMap filter sort lessThan toJSON abort substring functionArgs listToAttrs map elem
     elemAt genList fromJSON split foldl' any concatStringsSep;
-
-  hasNixpkgs = nixpkgs != null && nixpkgs != "";
-  pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
-  nixpkgsLib = if hasNixpkgs then pkgsSet.lib else null;
 
   # -- config guessing (mirrors mockify.nix) ---------------------------------
   # Same extraction and mock config as mockify, so both apply functions with

@@ -4,7 +4,7 @@
 #   lib = import ./lib.nix { inherit toolName; };
 #   lib.unique [ ... ]
 
-{ toolName }:
+{ toolName, nixpkgs ? null, system ? builtins.currentSystem }:
 
 let
   inherit (builtins)
@@ -18,6 +18,11 @@ let
       in if elem x seen then [ ] else [ x ])
     (genList (i: i) n);
 
+  # -- nixpkgs bootstrap ----------------------------------------------------
+  hasNixpkgs = nixpkgs != null && nixpkgs != "";
+  pkgsSet = if hasNixpkgs then import nixpkgs { inherit system; } else null;
+  nixpkgsLib = if hasNixpkgs then pkgsSet.lib else null;
+
 in {
-  inherit toolName unique;
+  inherit toolName unique hasNixpkgs pkgsSet nixpkgsLib;
 }
