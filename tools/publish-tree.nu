@@ -2,6 +2,10 @@
 # Assemble + push a public config repo from an already-mocked secrets tree.
 # Pure git (no `nix eval`), so it also runs inside a Nix check sandbox.
 #
+# The public tree is the config repo's COMMITTED HEAD (archive, never the
+# working tree), with .git-crypt/ excluded. The mock secrets are inlined as
+# secrets/ (this flattens the submodule away).
+#
 # usage: publish-tree.nu <mock-secrets-dir> <config-repo> <public-url> [branch]
 # debug: MOCKIFY_DEBUG=1 prints every command + subprocess result to stderr
 
@@ -17,6 +21,10 @@ def main [
   public_url: string
   public_branch: string = "public"
 ] {
+  # never let an inherited GIT_* variable (e.g. from a linked worktree or a git
+  # hook) redirect the git calls below into the private repo
+  hide-env -i GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE
+
   dbg $"entry: mock_tree=($mock_tree) repo=($repo) public_url=($public_url) public_branch=($public_branch)"
   let mock_tree = ($mock_tree | path expand)
   let repo = ($repo | path expand)
@@ -33,35 +41,24 @@ def main [
   dbg $"work=($work)"
 
   try {
-    print "publish-tree: assembling public tree (tracked files only)..."
+    print "publish-tree: exporting committed HEAD (.git-crypt excluded)..."
     let tree = ($work | path join "tree")
     mkdir $tree
     dbg $"tree=($tree)"
 
-    let ls_out = (^git -C $repo ls-files -z -s | complete)
-    dbg $"git ls-files exit=($ls_out.exit_code) stderr=($ls_out.stderr)"
-    dbg $"git ls-files entries=[($ls_out.stdout | str replace (char nul) '|' --all)]"
-
-    for entry in ($ls_out.stdout | split row (char nul) | where { |e| ($e | str length) > 0 }) {
-      let parts = ($entry | split row (char tab))
-      let meta = ($parts.0 | split row ' ')
-      let mode = $meta.0
-      let path = $parts.1
-      dbg $"ls entry: mode=($mode) path=($path)"
-      if $mode == "160000" {
-        print $"publish-tree: skipping submodule ($path) [inlined mock replaces it]"
-      } else {
-        let dest = ($tree | path join $path)
-        mkdir ($dest | path dirname)
-        dbg $"copying tracked file: ($repo | path join $path) -> ($dest)"
-        ^cp -P ($repo | path join $path) $dest
-      }
+    let export = (^sh -c 'set -e; git -C "$1" archive --format=tar HEAD -- ":(exclude).git-crypt" | tar -x -C "$2"' sh $repo $tree | complete)
+    dbg $"archive exit=($export.exit_code) stderr=($export.stderr)"
+    if $export.exit_code != 0 {
+      error make { msg: $"publish-tree: git archive failed (exit ($export.exit_code)):\n($export.stderr)" }
     }
 
     rm -f ($tree | path join ".gitmodules")
     dbg "removed .gitmodules (if any)"
 
+    # the archive may have left an empty secrets/ (the submodule's gitlink);
+    # replace it so the mock lands at secrets/ itself
     let mock_dest = ($tree | path join "secrets")
+    rm -rf $mock_dest
     dbg $"copying mock secrets: ($mock_tree) -> ($mock_dest)"
     cp -r $mock_tree $mock_dest
     ^chmod -R u+w $tree

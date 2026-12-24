@@ -43,11 +43,14 @@ pkgs.testers.runNixOSTest {
     machine.succeed("git -C /tmp/work/config config mockify.public-url /tmp/work/public.git")
     machine.succeed("git -C /tmp/work/config config mockify.publish always")
 
-    # push to the public remote -> triggers the pre-push hook.
-    # LEAKS_NIXPKGS short-circuits resolve-nixpkgs (the flake input
-    # is already in the store); the injection path itself is covered
-    # by the inject-nixpkgs check.
-    machine.succeed("export LEAKS_NIXPKGS=${nixpkgs} && git -C /tmp/work/config -c protocol.file.allow=always remote add public /tmp/work/public.git && git -C /tmp/work/config -c protocol.file.allow=always push public main")
+    # regression (finding 1): pushing the private repo to the public URL is refused
+    machine.succeed("! git -C /tmp/work/config -c protocol.file.allow=always push /tmp/work/public.git main 2>&1 | grep -q 'refusing to push the private repo'")
+
+    # push the private repo to a private remote -> pre-push hook publishes to
+    # mockify.public-url. LEAKS_NIXPKGS short-circuits resolve-nixpkgs (the flake
+    # input is already in the store); the injection path is covered by inject-nixpkgs.
+    machine.succeed("git init -q --bare /tmp/work/private.git")
+    machine.succeed("export LEAKS_NIXPKGS=${nixpkgs} && git -C /tmp/work/config -c protocol.file.allow=always remote add origin /tmp/work/private.git && git -C /tmp/work/config -c protocol.file.allow=always push origin main")
 
     # assert the public repo got the mocked content, no real bytes
     machine.succeed("git clone -q /tmp/work/public.git /tmp/work/clone")
@@ -57,8 +60,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("grep -q 'password = \"mock\"' /tmp/work/clone/secrets/wifi.nix")
     machine.succeed("grep -q '{ lib, pkgs, ... }:' /tmp/work/clone/secrets/tokens.nix")
     machine.succeed("grep -q 'token = \"mock\"' /tmp/work/clone/secrets/tokens.nix")
-    machine.succeed("grep -q 'keyPath = \"/tmp\"' /tmp/work/clone/secrets/machine.nix")
-    machine.succeed("grep -q 'config: \"/tmp\"' /tmp/work/clone/secrets/posconfig.nix")
+    machine.succeed("grep -q 'keyPath = \"./mocked\"' /tmp/work/clone/secrets/machine.nix")
+    machine.succeed("grep -q 'config: \"./mocked\"' /tmp/work/clone/secrets/posconfig.nix")
     machine.succeed("test \"$(grep -c 'hunter2' /tmp/work/clone/secrets/tokens.nix)\" -eq 0")
     machine.succeed("test \"$(grep -c 'hunter2' /tmp/work/clone/secrets/wifi.nix)\" -eq 0")
   '';

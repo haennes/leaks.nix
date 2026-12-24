@@ -52,8 +52,8 @@ in
     # config-guessing: `{ config, ... }` and positional `config:` functions
     # read secret paths from the mock config extracted from the files
     contains "{ config, ... }:" machine &&
-    contains "keyPath = \"/tmp\"" machine &&
-    contains "dbPath = \"/tmp\"" machine &&
-    contains "config: \"/tmp\"" posconfig;
+    contains "keyPath = \"./mocked\"" machine &&
+    contains "dbPath = \"./mocked\"" machine &&
+    contains "config: \"./mocked\"" posconfig;
   tokens = tokens;
 }

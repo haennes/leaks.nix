@@ -37,11 +37,11 @@ pkgs.runCommand "check-mockify" { } ''
   # config-guessing: `{ config, ... }` functions read secret paths
   # from a mock config built from `config.age.secrets.<name>.path`
   grep -q '{ config, ... }:' ${mockTree}/machine.nix
-  grep -q 'keyPath = "/tmp"' ${mockTree}/machine.nix
-  grep -q 'dbPath = "/tmp"' ${mockTree}/machine.nix
+  grep -q 'keyPath = "./mocked"' ${mockTree}/machine.nix
+  grep -q 'dbPath = "./mocked"' ${mockTree}/machine.nix
   grep -q 'machine = "mock"' ${mockTree}/machine.nix
   # positional `config: ...` functions are applied + re-emitted
-  grep -q 'config: "/tmp"' ${mockTree}/posconfig.nix
+  grep -q 'config: "./mocked"' ${mockTree}/posconfig.nix
 
   # every .age mock is the committed agenix blob
   cmp ${mockTree}/service.age ${tools}/mock.age

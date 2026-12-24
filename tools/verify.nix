@@ -68,7 +68,7 @@ let
           (if hasNixpkgs then pkgsSet
            else abort "verify: secrets function requires 'pkgs'; pass nixpkgs=... (or set LEAKS_NIXPKGS)")
         else if n == "config" then mockConfig
-        else abort "verify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> { age.secrets.<name>.path = /tmp; })";
+        else abort "verify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> { age.secrets.<name>.path = \"./mocked\"; })";
     in f (listToAttrs (map (n: { name = n; value = guess n; }) required));
 
   apply = posConfig: v: if isFunction v then applyFn posConfig v else v;
@@ -97,7 +97,7 @@ let
   tree = dir: rel:
     let entries = readDir dir;
     in concatMap (name:
-      if name == ".git" || name == ".noleaks.nix" then [ ]
+      if name == ".git" || name == ".git-crypt" || name == ".noleaks.nix" then [ ]
       else let p = builtins.toPath "${toString dir}/${name}"; r = if rel == "" then name else rel + "/" + name; in
         if entries.${name} == "directory" then tree p r
         else [ r ]
@@ -118,7 +118,7 @@ let
   checked = filter (e: isExt ".nix" e.oldRel && !e.verbatim) mappingVal;
 
   mockConfig = {
-    age.secrets = listToAttrs (map (n: { name = n; value = { path = /tmp; }; })
+    age.secrets = listToAttrs (map (n: { name = n; value = { path = "./mocked"; }; })
       (unique (concatMap (p: secretNamesIn (builtins.readFile (builtins.toPath "${toString real}/${p}")))
         (map (e: e.oldRel) checked))));
   };

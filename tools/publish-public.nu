@@ -42,6 +42,9 @@ def resolve-nixpkgs [repo: string] {
 }
 
 def main [repo?: string] {
+  # see publish-tree.nu: inherited GIT_* variables must not redirect git
+  hide-env -i GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_PREFIX GIT_NAMESPACE
+
   let script_dir = ($env.CURRENT_FILE | path expand | path dirname)
   dbg $"entry: repo=($repo) CURRENT_FILE=($env.CURRENT_FILE) script_dir=($script_dir)"
   let repo = if ($repo == null) { (git rev-parse --show-toplevel | str trim) } else { ($repo | path expand) }
@@ -49,6 +52,13 @@ def main [repo?: string] {
 
   if (($repo | path type) != "dir") {
     error make { msg: $"publish-public: not a directory: ($repo)" }
+  }
+
+  # the public tree is the latest committed HEAD of the config repo and of
+  # secrets/; uncommitted working-tree changes are ignored
+  let sec_dir = ($repo | path join "secrets")
+  if (($sec_dir | path type) != "dir") {
+    error make { msg: $"publish-public: no secrets/ directory in ($repo)" }
   }
 
   let cfg_url = (try { ^git -C $repo config --get mockify.public-url | str trim } catch { "" })
@@ -70,9 +80,17 @@ def main [repo?: string] {
   dbg $"work dir=($work)"
 
   try {
+    # mock from the committed secrets HEAD, never from the working tree
+    let src = ($work | path join "secrets-src")
+    mkdir $src
+    let ex = (^sh -c 'set -e; git -C "$1" archive --format=tar HEAD | tar -x -C "$2"' sh $sec_dir $src | complete)
+    if $ex.exit_code != 0 {
+      error make { msg: $"publish-public: exporting secrets HEAD failed:\n($ex.stderr)" }
+    }
+
     print $"publish-public: mocking secrets... ($script_dir)"
-    dbg $"running: nu ($script_dir | path join 'mockify.nu') ($repo | path join 'secrets') ($work | path join 'mock-secrets')"
-    let mock = (nu ($script_dir | path join "mockify.nu") ($repo | path join "secrets") ($work | path join "mock-secrets") | complete)
+    dbg $"running: nu ($script_dir | path join 'mockify.nu') ($src) ($work | path join 'mock-secrets')"
+    let mock = (nu ($script_dir | path join "mockify.nu") $src ($work | path join "mock-secrets") | complete)
     dbg $"mockify exit=($mock.exit_code)"
     dbg $"mockify stdout=($mock.stdout)"
     dbg $"mockify stderr=($mock.stderr)"

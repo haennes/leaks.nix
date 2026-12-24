@@ -5,7 +5,8 @@
 # Config (in the private config repo):
 #   git config mockify.public-url  <public repo git URL>   (required)
 #   git config mockify.public-branch public                 (default: public)
-#   git config mockify.publish      always|public|off       (default: always)
+#   git config mockify.publish      always|off              (default: always)
+# Pushes to a remote named 'public' or to mockify.public-url are refused.
 
 def dbg [msg: string] {
   if ($env.MOCKIFY_DEBUG? == "1") {
@@ -43,19 +44,20 @@ def main [remote_name?: string, remote_url?: string] {
   let mode = if ($mode == "") { "always" } else { $mode }
   dbg $"mockify.publish=($mode)"
 
+  # the private repo must never be pushed to the public side: refuse a push to a
+  # remote named 'public' or to the configured public URL (this aborts the push)
+  let public_url = (try { ^git config --get mockify.public-url | str trim } catch { "" })
+  if ($remote_name == "public") or (($public_url != "") and ($remote_url == $public_url)) {
+    error make { msg: $"mockify: refusing to push the private repo to the public side: remote '($remote_name)' url '($remote_url)'" }
+  }
+
   if $mode == "always" {
     # publish on every push
-  } else if $mode == "public" {
-    if $remote_name != "public" {
-      print $"mockify: skipping publish [remote '($remote_name)' != 'public']"
-      exit 0
-    }
   } else if $mode == "off" {
     print "mockify: publish disabled"
     exit 0
   } else {
-    print -e $"mockify: unknown mockify.publish mode '($mode)'"
-    exit 0
+    error make { msg: $"mockify: unknown or removed mockify.publish mode '($mode)' (only always|off)" }
   }
 
   dbg $"invoking publish-public.nu with repo=($repo_root)"

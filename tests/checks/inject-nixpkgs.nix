@@ -21,7 +21,7 @@ in pkgs.runCommand "check-inject-nixpkgs" { } ''
   test "${locked.narHash}" = "${nixpkgs.narHash}"
 
   ${lib.optionalString (!injected.ok) ''
-    echo "inject-nixpkgs verify failed: ${builtins.toJSON injected.tokens}" >&2
+    printf '%s\n' ${lib.escapeShellArg "inject-nixpkgs verify failed: ${builtins.toJSON injected.tokens}"} >&2
     exit 1
   ''}
 

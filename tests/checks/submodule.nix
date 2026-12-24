@@ -43,7 +43,8 @@ pkgs.testers.runNixOSTest {
     machine.succeed("git -C /tmp/work/clone config mockify.public-url /tmp/work/public.git")
     machine.succeed("git -C /tmp/work/clone config mockify.publish always")
 
-    machine.succeed("export LEAKS_NIXPKGS=${nixpkgs} && git -C /tmp/work/clone -c protocol.file.allow=always remote add public /tmp/work/public.git && git -C /tmp/work/clone -c protocol.file.allow=always push public main")
+    machine.succeed("git init -q --bare /tmp/work/private.git")
+    machine.succeed("export LEAKS_NIXPKGS=${nixpkgs} && git -C /tmp/work/clone -c protocol.file.allow=always remote add private /tmp/work/private.git && git -C /tmp/work/clone -c protocol.file.allow=always push private main")
 
     # assert the public repo got mocked content, never the submodule
     machine.succeed("git clone -q /tmp/work/public.git /tmp/work/pubclone")

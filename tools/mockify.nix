@@ -14,7 +14,7 @@
 #
 # Rules (applied recursively, same types with same types):
 #   string  -> "mock"      int   -> 0        float -> 0.0
-#   bool    -> false       null  -> null     path  -> "/tmp"
+#   bool    -> false       null  -> null     path  -> "./mocked"
 #   attrset -> same keys, mocked values      list  -> same length, mocked elements
 #   .nix    -> import, mock leaves, re-serialize
 #   .age    -> sentinel "__MOCK_AGE__"; the shell wrapper copies ./mock.age
@@ -336,6 +336,7 @@ let
       quoted = builtins.split "config\\.age\\.secrets\\.\"([^\"]+)\"\\.path" text;
     in concatMap (p: if isList p then [ (builtins.elemAt p 0) ] else []) (unquoted ++ quoted);
 
+
   isPosConfig = text:
     let
       lines = split "\n" text;
@@ -359,18 +360,23 @@ let
           (if hasNixpkgs then pkgsSet
            else abort "mockify: secrets function requires 'pkgs'; pass nixpkgs=... (or set LEAKS_NIXPKGS)")
         else if n == "config" then mockConfig
-        else abort "mockify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> { age.secrets.<name>.path = /tmp; }; arguments with defaults are skipped)";
+        else abort "mockify: secrets function requires unknown argument '${n}' (guessed by name: lib -> nixpkgs.lib, pkgs -> nixpkgs packages, config -> { age.secrets.<name>.path = \"./mocked\"; }; arguments with defaults are skipped)";
     in f (listToAttrs (map (n: { name = n; value = guess n; }) required));
 
   # -- leaf mocking -----------------------------------------------------------
 
+  # the mocked agenix path. Config-guessing gives it as a string so the mock
+  # rules must pass it through unchanged (a real path literal would be imported
+  # into the store, and any other string would be mocked to "mock").
+  mockPath = "./mocked";
+
   mock = v:
-    if isString v then "mock"
+    if isString v then (if v == mockPath then mockPath else "mock")
     else if isInt v then 0
     else if isFloat v then 0.0
     else if isBool v then false
     else if v == null then null
-    else if isPath v then "/tmp"
+    else if isPath v then mockPath
     else if isList v then map mock v
     else if isAttrs v then mapAttrs (_: mock) v
     else if isFunction v then mock (applyFn false v)
@@ -400,7 +406,7 @@ let
   # all files (pre-rename), relative to src root
   treeFiles = rel: outRel:
     let entries = readDir (pathOf rel);
-        names = sort lessThan (filter (n: n != ".git" && n != ".noleaks.nix") (attrNames entries));
+        names = sort lessThan (filter (n: n != ".git" && n != ".git-crypt" && n != ".noleaks.nix") (attrNames entries));
     in concatMap (n:
       if entries.${n} == "directory" then treeFiles (joinRel rel n) (joinRel outRel n)
       else [ { rel = joinRel outRel n; path = pathOf (joinRel rel n); } ]) names;
@@ -501,7 +507,7 @@ let
     let
       cfg = effectiveCfg realRel;
       entries = readDir (pathOf realRel);
-      names = sort lessThan (filter (n: n != ".git" && n != ".noleaks.nix") (attrNames entries));
+      names = sort lessThan (filter (n: n != ".git" && n != ".git-crypt" && n != ".noleaks.nix") (attrNames entries));
       files = filter (n: entries.${n} == "regular") names;
       dirs = filter (n: entries.${n} == "directory") names;
       fileOut = processFiles realRel outRel files cfg.filename;
@@ -554,7 +560,7 @@ let
     (r: secretNamesIn (builtins.readFile r.path)) structuralNix);
 
   mockConfig = {
-    age.secrets = listToAttrs (map (n: { name = n; value = { path = /tmp; }; }) secretNames);
+    age.secrets = listToAttrs (map (n: { name = n; value = { path = mockPath; }; }) secretNames);
   };
 
   contentOf = r:

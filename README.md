@@ -30,8 +30,8 @@ Recursive, applied to every file — zero real bytes copied:
 
 | Input              | Mock |
 | ------------------ | ---- |
-| `.nix` (pure data) | `import`, then map leaves recursively: string → `"mock"`, int → `0`, float → `0.0`, bool → `false`, null → `null`, path → `"/tmp"`. Attrset keys and list lengths are preserved; the result is re-serialized to Nix source by a self-contained serializer (no nixpkgs). |
-| `.nix` (function)  | functions stay functions: same named arguments (defaults keep their presence as `? null`) plus `...`, with the body being the mocked result of applying the real function with guessed inputs (`lib` → `nixpkgs.lib`, `pkgs` → nixpkgs packages, `config` → a mock config built from every `config.age.secrets.<name>.path` mention in the tree, with those secrets' `path = /tmp`; args with defaults skipped when applying). Requires a nixpkgs checkout (`nixpkgs=` / `LEAKS_NIXPKGS`, wired automatically through the flake apps and checks) when the function needs `lib`/`pkgs` — config-only functions need none. Unknown *required* arguments abort loudly. |
+| `.nix` (pure data) | `import`, then map leaves recursively: string → `"mock"`, int → `0`, float → `0.0`, bool → `false`, null → `null`, path → `"./mocked"`. Attrset keys and list lengths are preserved; the result is re-serialized to Nix source by a self-contained serializer (no nixpkgs). |
+| `.nix` (function)  | functions stay functions: same named arguments (defaults keep their presence as `? null`) plus `...`, with the body being the mocked result of applying the real function with guessed inputs (`lib` → `nixpkgs.lib`, `pkgs` → nixpkgs packages, `config` → a mock config built from every `config.age.secrets.<name>.path` mention in the tree, with those secrets' `path = "./mocked"`; args with defaults skipped when applying). Requires a nixpkgs checkout (`nixpkgs=` / `LEAKS_NIXPKGS`, wired automatically through the flake apps and checks) when the function needs `lib`/`pkgs` — config-only functions need none. Unknown *required* arguments abort loudly. |
 | `.age`             | a pre-encrypted agenix blob of the text `"mock"`, encrypted to a dedicated throwaway mock SSH keypair (`mock-ssh-key` / `mock-ssh-key.pub`). Anyone can `agenix -d -i tools/mock-ssh-key` and confirm it decrypts to `"mock"`. |
 | any other file     | `"mock\n"` placeholder with the same name |
 
@@ -41,7 +41,7 @@ Recursive, applied to every file — zero real bytes copied:
   as `? null`) and `...`, so call sites keep working; the body is the result of
   applying the real function with guessed inputs (`lib` → nixpkgs.lib, `pkgs` →
   nixpkgs packages, `config` → mock config with every
-  `config.age.secrets.<name>.path` mention set to `/tmp`, defaults honored) and
+  `config.age.secrets.<name>.path` mention set to `"./mocked"`, defaults honored) and
   then mocking it. Positional `config: ...` functions are detected from the file
   text and handled the same way (applied with the mock config, re-emitted as
   `config: ...`). Unknown required arguments or missing imports abort loudly
@@ -136,8 +136,7 @@ Hook modes:
 
 | `mockify.publish` | behavior |
 | ----------------- | -------- |
-| `always`          | publish on every push (default) |
-| `public`          | publish only when pushing the `public` remote |
+| `always`          | publish on every push (default); pushes to a remote named `public` or to `mockify.public-url` are refused |
 | `off`             | never publish |
 
 ## Notes
