@@ -65,6 +65,10 @@
       };
     in
     {
+      # systemd user oneshot that installs the pre-push hook into a list of repos,
+      # pointing the hook at this flake's store path (GC-rooted per repo by install-hooks)
+      homeManagerModules.default = import ./hm-module.nix self;
+
       apps.${system} = {
         mockify = mkApp "mockify";
         verify = mkApp "verify";
